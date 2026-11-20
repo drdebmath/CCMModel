@@ -37,6 +37,10 @@ Start here.
   tree, after Dessmark, Fraigniaud, Kowalski and Pelc, *Deterministic Rendezvous
   in Graphs*: the first algorithm here that is not a dispersion. The schedule,
   the decisions, the exact round limit, the memory count and two hand traces.
+- [bfs-tree.md](bfs-tree.md) — a BFS tree built by agents that stand one per
+  node, from a known root, one layer per phase of `2Δ` rounds. Where the method
+  comes from, the decisions taken where the sources leave a choice, and the
+  problem page's example as a round-by-round trace. Written before the code.
 - [behavior-spec.md](behavior-spec.md) — Drop-and-Freeze and Help-by-Scouts,
   as they behaved in the Python implementation the Rust ports preserve.
   **Archival**: it cites files this repository no longer contains.
