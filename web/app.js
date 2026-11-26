@@ -12,7 +12,7 @@ import { renderIcons, icon } from "./kit/icons.js";
 import { buildSettings } from "./kit/settings-kit.js";
 import { createInspector, createShortcuts, createTheme, createTip, createToast, measurePanels, toggleClean as setClean } from "./kit/shell.js";
 import { buildEmbedDialog, copyText, hostMessages, linkQuery, pageAddress, readLink, setUpEmbed, whenFirstSeen } from "./kit/link-kit.js";
-import { ALGORITHMS, ALGORITHM_KEYS, ALGORITHM_NAMES, ALIASES, MODEL_ALGORITHMS, ROOTED_ONLY, SCHEMA, SETTINGS } from "./settings.js";
+import { ALGORITHMS, ALGORITHM_KEYS, ALGORITHM_NAMES, ALIASES, MODEL_ALGORITHMS, ROOTED_ONLY, SCHEMA, SETTINGS, TREE_TASKS } from "./settings.js";
 
 const $ = (id) => document.getElementById(id);
 const escapeHtml = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -113,6 +113,10 @@ function locksFor(a, values) {
     locks.crowded = { value: false, reason: "It disperses at most one agent per node." };
   }
   if (a === "leader_election") locks.agents = { value: values.nodes, reason: "Leader election puts one agent on every node." };
+  if (TREE_TASKS.includes(a)) {
+    locks.agents = { value: values.nodes, reason: "The BFS tree puts one agent on every node." };
+    locks.placement = { value: "dispersed", reason: "The BFS tree starts with one agent per node; ID 1 is the root." };
+  }
   if (a === "rendezvous") {
     locks.agents = { value: 2, reason: "Rendezvous runs two agents." };
     locks.placement = { value: values.placement, reason: "Rendezvous starts its two agents on two seeded nodes." };
