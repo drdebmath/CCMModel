@@ -1,5 +1,5 @@
-//! End-to-end checks of the `ccm` binary: `RootedDisp`, `GeneralDisp` and
-//! leader election and rendezvous through `run`, `sweep` and `transitions`,
+//! End-to-end checks of the `ccm` binary: `RootedDisp`, `GeneralDisp`, leader
+//! election, rendezvous and the BFS tree through `run`, `sweep` and `transitions`,
 //! with fixed graph, port and seed inputs, and the placements each algorithm
 //! refuses.
 
@@ -502,4 +502,98 @@ fn rendezvous_refuses_a_graph_that_is_not_a_tree() {
     ]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("trees only"));
+}
+
+/// A path of five nodes with ID 1 at node 0: the root's eccentricity is 4 and
+/// Δ = 2, so the BFS takes (4 + 1) · 4 = 20 rounds.
+const BFS_PATH: [&str; 13] = [
+    "run",
+    "--algorithm",
+    "bfs-tree",
+    "--graph",
+    "path",
+    "--nodes",
+    "5",
+    "--agents",
+    "5",
+    "--ports",
+    "canonical",
+    "--placement",
+    "explicit:0,1,2,3,4",
+];
+
+#[test]
+fn bfs_tree_runs_on_a_path_in_its_exact_round_count() {
+    let first = ccm(&BFS_PATH);
+    let table = rows(&first);
+    assert_eq!(table.len(), 1);
+    let row = &table[0];
+    assert_eq!(field(row, "algorithm"), "bfs_tree");
+    assert_eq!(field(row, "algorithm_kind"), "paper");
+    assert_eq!(field(row, "termination"), "completed");
+    assert_eq!(field(row, "rounds"), "20");
+    assert_eq!(field(row, "probe_rounds"), "20");
+    // One phase per depth 0 … 4; 1 + 2 + 2 + 2 + 1 visits, two moves each.
+    assert_eq!(field(row, "macro_rounds"), "5");
+    assert_eq!(field(row, "port_probes"), "8");
+    assert_eq!(field(row, "agent_moves"), "16");
+    assert_eq!(field(row, "settlements"), "0");
+    // Six words per agent and one per child port.
+    assert_eq!(field(row, "peak_logical_memory_words"), "34");
+    // n = 5, Δ = 2: ID, depth and phase 3 bits each; parent port, Δ and the
+    // round in the phase 2 each; two child-port bits.
+    assert_eq!(field(row, "memory_bits_per_agent"), "17");
+    assert_eq!(ccm(&BFS_PATH).stdout, first.stdout);
+
+    // Leader election first: its (n − 1) · b · 2Δ = 4 · 3 · 4 = 48 rounds,
+    // then the same 20, and its four simulated rounds join the five phases.
+    let mut args = BFS_PATH.to_vec();
+    args[2] = "leader-election-bfs";
+    let row = &rows(&ccm(&args))[0];
+    assert_eq!(field(row, "algorithm"), "leader_election_bfs");
+    assert_eq!(field(row, "termination"), "completed");
+    assert_eq!(field(row, "rounds"), "68");
+    assert_eq!(field(row, "macro_rounds"), "9");
+}
+
+#[test]
+fn every_bfs_tree_alias_names_the_same_algorithm() {
+    for (alias, label) in [
+        ("bfs-tree", "bfs_tree"),
+        ("bfs_tree", "bfs_tree"),
+        ("bfstree", "bfs_tree"),
+        ("leader-election-bfs", "leader_election_bfs"),
+        ("leader_election_bfs", "leader_election_bfs"),
+    ] {
+        let mut args = BFS_PATH.to_vec();
+        args[2] = alias;
+        assert_eq!(field(&rows(&ccm(&args))[0], "algorithm"), label, "{alias}");
+    }
+}
+
+#[test]
+fn bfs_tree_refuses_starts_other_than_one_agent_per_node() {
+    for algorithm in ["bfs-tree", "leader-election-bfs"] {
+        for (agents, placement) in [("4", "dispersed"), ("8", "single:0")] {
+            let output = ccm(&[
+                "run",
+                "--algorithm",
+                algorithm,
+                "--graph",
+                "path",
+                "--nodes",
+                "8",
+                "--agents",
+                agents,
+                "--placement",
+                placement,
+            ]);
+            assert!(!output.status.success(), "{algorithm} {placement}");
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                error.contains("RequiresDispersedStart"),
+                "{algorithm} {placement}: {error}"
+            );
+        }
+    }
 }

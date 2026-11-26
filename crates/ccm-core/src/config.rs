@@ -35,6 +35,12 @@ pub enum Algorithm {
     /// communication and 1-neighbourhood knowledge (Kshemkalyani, Molla and
     /// Sharma, ICDCS 2020): one new node is occupied every round.
     DynamicDisp,
+    /// BFS tree by agents from a known root, one layer per phase of `2Δ`
+    /// rounds (Chand et al.; `docs/bfs-tree.md`). Needs one agent per node,
+    /// dispersed; the agent with ID 1 is the root.
+    BfsTree,
+    /// Leader election, then the BFS tree from the elected leader, in one run.
+    LeaderElectionBfs,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

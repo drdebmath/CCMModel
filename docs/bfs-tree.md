@@ -10,8 +10,12 @@ animation.
 > **Where it lives.** The algorithm is `crates/ccm-algorithms/src/bfs_tree.rs`
 > and its tests `crates/ccm-experiments/tests/bfs_tree.rs`. It reuses the
 > dispersed start, the per-agent output and the elected leader that leader
-> election added ([leader-election.md](leader-election.md)). The CLI name
-> `bfs-tree`, the browser view and the flowchart follow.
+> election added ([leader-election.md](leader-election.md)). The CLI accepts
+> `--algorithm bfs-tree`, with ID 1 as the root, and
+> `--algorithm leader-election-bfs`, which elects the root first; CSV rows carry
+> `bfs_tree` or `leader_election_bfs`, `algorithm_kind = paper`, and the
+> largest agent's bits in `memory_bits_per_agent`. The browser view and the
+> flowchart follow.
 
 ## Sources
 
@@ -141,7 +145,8 @@ Agreed on 20 November 2026.
 | 3 | Children and memory | An agent stores its child ports as one bit per port of its home. Memory is reported as measured, `O(log n + Δ)` bits; see [Memory](#memory). |
 | 4 | Order of work | This document first; the algorithm after PR #11 (leader election) is merged, since it needs the dispersed start, the per-agent output and the elected root. In known-root mode the root is the agent with ID 1. |
 | 5 | Port order of the visits | `0, 1, …, δ − 1`, one per out round, as in leader election. The animation's visits follow its nodes' neighbours in order, which are canonical ports on nodes A–E = 0–4. |
-| 6 | CSV schema | Unchanged, as for RootedDisp and leader election. The tree and the per-agent memory are on the typed result, the trace and the WASM output. |
+| 6 | CSV schema | Unchanged, as for RootedDisp and leader election. The tree is on the typed result, the trace and the WASM output; the largest agent's memory goes in the existing `memory_bits_per_agent` column. |
+| 7 | The two root modes in the CLI and the page | Two algorithms, agreed on 26 November 2026: `bfs-tree` (root ID 1) and `leader-election-bfs` (leader election first, then the BFS in one run), each with its own CSV label so sweeps can compare them. |
 
 ## Memory
 

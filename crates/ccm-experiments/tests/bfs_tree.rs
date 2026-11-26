@@ -13,10 +13,13 @@ use ccm_algorithms::bfs_tree::{
 };
 use ccm_algorithms::leader_election;
 use ccm_core::{
-    AgentId, AgentOutput, AgentStatus, ComplexityMetrics, NodeId, PortAssignment, PortEdge,
-    PortGraph, PortId, Termination,
+    AgentId, AgentOutput, AgentStatus, Algorithm, ComplexityMetrics, NodeId, PortAssignment,
+    PortEdge, PortGraph, PortId, SchedulerModel, Termination,
 };
-use ccm_experiments::{generate_graph, place_agents, GraphFamily, GraphSpec, PlacementSpec};
+use ccm_experiments::{
+    bfs_tree_round_limit, execute_one, generate_graph, place_agents, prepare_run, BuiltinRunner,
+    GraphFamily, GraphSpec, PlacementSpec, RunError, RunRequest,
+};
 use ccm_trace::{FullTrace, NoTrace, Phase, SimulationEvent, Trace};
 use common::graph;
 use std::collections::BTreeSet;
@@ -677,4 +680,144 @@ fn memory_follows_the_table_in_the_write_up() {
         metrics.peak_logical_memory_words,
         5 * MEMORY_WORDS_PER_AGENT + 4
     );
+}
+
+fn request(algorithm: Algorithm, placement: PlacementSpec, agents: usize) -> RunRequest {
+    RunRequest {
+        algorithm,
+        graph: GraphSpec::new(GraphFamily::Grid { columns: 4 }, 12),
+        port_assignment: PortAssignment::Random,
+        placement,
+        agents,
+        seed: 5,
+        round_limit: None,
+        scheduler: SchedulerModel::Synchronous,
+        labels: Vec::new(),
+        assumptions: ccm_core::ModelAssumptions::default(),
+    }
+}
+
+/// Through the runner: both modes complete with the same per-agent outputs,
+/// the memory column holds the largest agent's bits, the default limit covers
+/// the run, and other starts are refused before the run.
+#[test]
+fn the_runner_carries_the_outputs_and_refuses_other_starts() {
+    let known = execute_one(
+        &BuiltinRunner,
+        request(Algorithm::BfsTree, PlacementSpec::Dispersed, 12),
+    )
+    .unwrap();
+    assert!(known.completed());
+    let outputs = known.outputs.as_ref().expect("the BFS tree has outputs");
+    assert_eq!(outputs.len(), 12);
+    let roots = outputs
+        .iter()
+        .filter(|output| matches!(output, AgentOutput::BfsTree { parent: None, .. }))
+        .count();
+    assert_eq!(roots, 1, "exactly one agent has no parent");
+    assert!(matches!(
+        outputs[0],
+        AgentOutput::BfsTree {
+            depth: 0,
+            parent: None,
+            ..
+        }
+    ));
+    // A 4 × 3 grid has Δ = 4: the largest agent stores 4 child-port bits.
+    assert_eq!(
+        known.memory_bits_per_agent,
+        Some(memory_bits_per_agent(12, 4, 4))
+    );
+    let prepared = prepare_run(request(Algorithm::BfsTree, PlacementSpec::Dispersed, 12)).unwrap();
+    assert!(known.metrics.rounds <= bfs_tree_round_limit(&prepared));
+
+    let elected = execute_one(
+        &BuiltinRunner,
+        request(Algorithm::LeaderElectionBfs, PlacementSpec::Dispersed, 12),
+    )
+    .unwrap();
+    assert!(elected.completed());
+    assert_eq!(elected.outputs, known.outputs);
+    assert_eq!(
+        elected.metrics.rounds,
+        known.metrics.rounds + leader_election::schedule_rounds(12, 4)
+    );
+
+    for algorithm in [Algorithm::BfsTree, Algorithm::LeaderElectionBfs] {
+        for (placement, agents) in [
+            (PlacementSpec::Dispersed, 6),
+            (PlacementSpec::SingleNode { node: NodeId(0) }, 12),
+        ] {
+            let label = placement.label();
+            assert_eq!(
+                execute_one(&BuiltinRunner, request(algorithm, placement, agents)),
+                Err(RunError::RequiresDispersedStart {
+                    algorithm,
+                    placement: label,
+                    agents,
+                    nodes: 12,
+                })
+            );
+        }
+    }
+}
+
+/// The BFS tree is written for the classic model: the runner refuses it under
+/// any other value of an assumption axis, before the run, and still runs it
+/// under the default.
+#[test]
+fn the_runner_refuses_a_model_other_than_the_classic_one() {
+    use ccm_core::{
+        AgentIdModel, CommunicationModel, EdgeDirection, EdgeDynamics, FaultModel,
+        ModelAssumptions, NodeIdModel, NodeMemoryModel,
+    };
+    let default = ModelAssumptions::default();
+    let models = [
+        ModelAssumptions {
+            dynamics: EdgeDynamics::OneIntervalConnected,
+            ..default
+        },
+        ModelAssumptions {
+            direction: EdgeDirection::Directed,
+            ..default
+        },
+        ModelAssumptions {
+            faults: FaultModel::Crash { count: 1 },
+            ..default
+        },
+        ModelAssumptions {
+            communication: CommunicationModel::Global,
+            ..default
+        },
+        ModelAssumptions {
+            node_memory: NodeMemoryModel::Whiteboard { max_bits: 2 },
+            ..default
+        },
+        ModelAssumptions {
+            agent_ids: AgentIdModel::Anonymous,
+            ..default
+        },
+        ModelAssumptions {
+            node_ids: NodeIdModel::Labelled,
+            ..default
+        },
+    ];
+    for algorithm in [Algorithm::BfsTree, Algorithm::LeaderElectionBfs] {
+        for model in models {
+            let request = RunRequest {
+                assumptions: model,
+                ..request(algorithm, PlacementSpec::Dispersed, 12)
+            };
+            let refusal = execute_one(&BuiltinRunner, request).unwrap_err();
+            assert!(
+                matches!(refusal, RunError::Message(ref text) if text.contains("classic model")),
+                "{algorithm:?} {model:?}: {refusal:?}"
+            );
+        }
+        let classic = execute_one(
+            &BuiltinRunner,
+            request(algorithm, PlacementSpec::Dispersed, 12),
+        );
+        assert!(classic.unwrap().completed(), "{algorithm:?}");
+    }
 }

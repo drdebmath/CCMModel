@@ -1,4 +1,5 @@
 use crate::{generate_graph_with_direction, place_agents, GraphSpec, PlacementSpec};
+use ccm_algorithms::bfs_tree::RootChoice;
 use ccm_core::{
     AgentId, AgentOutput, Algorithm, ComplexityMetrics, FaultReport, ModelAssumptions, NodeId,
     PortAssignment, PortGraph, SchedulerModel, Termination,
@@ -58,6 +59,13 @@ pub enum RunError {
     /// Leader election needs as many agents as nodes, placed either one per
     /// node or all on one node.
     RequiresDispersedOrRootedStart {
+        algorithm: Algorithm,
+        placement: String,
+        agents: usize,
+        nodes: usize,
+    },
+    /// The BFS tree needs as many agents as nodes, one on each node.
+    RequiresDispersedStart {
         algorithm: Algorithm,
         placement: String,
         agents: usize,
@@ -185,6 +193,10 @@ impl SimulationRunner for BuiltinRunner {
                 let (termination, metrics, outputs) = run_leader_election(prepared, limit)?;
                 (termination, metrics, outputs, None)
             }
+            Algorithm::BfsTree => return run_bfs_tree(prepared, limit, RootChoice::Known),
+            Algorithm::LeaderElectionBfs => {
+                return run_bfs_tree(prepared, limit, RootChoice::Elected)
+            }
         };
         let mut row = result_row(prepared, termination, metrics, outputs);
         if let Some(finish) = finish {
@@ -304,6 +316,11 @@ fn request_round_limit(prepared: &PreparedRun) -> u64 {
         )
     } else if request.algorithm == Algorithm::DynamicDisp {
         ccm_algorithms::dynamic_disp::default_round_limit(request.agents)
+    } else if matches!(
+        request.algorithm,
+        Algorithm::BfsTree | Algorithm::LeaderElectionBfs
+    ) {
+        bfs_tree_round_limit(prepared)
     } else {
         default_round_limit(request.algorithm, request.agents)
     }
@@ -324,6 +341,29 @@ fn run_leader_election(
     .map_err(|error| RunError::Message(error.to_string()))?;
     let outputs = result.outputs();
     Ok((result.termination, metrics, outputs))
+}
+
+/// The BFS tree's run, with each agent's output and the largest per-agent
+/// memory in bits.
+fn run_bfs_tree(
+    prepared: &PreparedRun,
+    limit: u64,
+    root: RootChoice,
+) -> Result<RunResult, RunError> {
+    let (result, metrics, _) = ccm_algorithms::bfs_tree::simulate(
+        &prepared.graph,
+        &prepared.starts,
+        root,
+        limit,
+        ComplexityMetrics::default(),
+        NoTrace,
+    )
+    .map_err(|error| RunError::Message(error.to_string()))?;
+    let outputs = result.outputs();
+    Ok(RunResult {
+        memory_bits_per_agent: result.agents.iter().map(|agent| agent.memory_bits).max(),
+        ..result_row(prepared, result.termination, metrics, outputs)
+    })
 }
 
 /// Runs rendezvous with the request's labels, or 1, 2, … when it names none.
@@ -648,7 +688,9 @@ pub const fn requires_rooted_start(algorithm: Algorithm) -> bool {
 /// Returns [`RunError::RequiresRootedStart`] when a rooted-only algorithm is
 /// given agents on more than one node, and
 /// [`RunError::RequiresDispersedOrRootedStart`] when leader election is not
-/// given one agent per node, either one on each node or all on one node.
+/// given one agent per node, either one on each node or all on one node, and
+/// [`RunError::RequiresDispersedStart`] when the BFS tree is not given one
+/// agent on each node.
 pub fn check_placement(prepared: &PreparedRun) -> Result<(), RunError> {
     let algorithm = prepared.request.algorithm;
     let rooted = prepared.starts.windows(2).all(|pair| pair[0] == pair[1]);
@@ -658,21 +700,31 @@ pub fn check_placement(prepared: &PreparedRun) -> Result<(), RunError> {
             placement: prepared.request.placement.label(),
         });
     }
-    if algorithm == Algorithm::LeaderElection {
-        let nodes = prepared.graph.node_count();
-        let mut seen = vec![false; nodes];
-        let dispersed = prepared
-            .starts
-            .iter()
-            .all(|node| !std::mem::replace(&mut seen[node.index()], true));
-        if prepared.starts.len() != nodes || !(dispersed || rooted) {
-            return Err(RunError::RequiresDispersedOrRootedStart {
-                algorithm,
-                placement: prepared.request.placement.label(),
-                agents: prepared.starts.len(),
-                nodes,
-            });
-        }
+    let nodes = prepared.graph.node_count();
+    let mut seen = vec![false; nodes];
+    let dispersed = prepared
+        .starts
+        .iter()
+        .all(|node| !std::mem::replace(&mut seen[node.index()], true));
+    if matches!(algorithm, Algorithm::BfsTree | Algorithm::LeaderElectionBfs)
+        && (prepared.starts.len() != nodes || !dispersed)
+    {
+        return Err(RunError::RequiresDispersedStart {
+            algorithm,
+            placement: prepared.request.placement.label(),
+            agents: prepared.starts.len(),
+            nodes,
+        });
+    }
+    if algorithm == Algorithm::LeaderElection
+        && (prepared.starts.len() != nodes || !(dispersed || rooted))
+    {
+        return Err(RunError::RequiresDispersedOrRootedStart {
+            algorithm,
+            placement: prepared.request.placement.label(),
+            agents: prepared.starts.len(),
+            nodes,
+        });
     }
     Ok(())
 }
@@ -697,6 +749,28 @@ pub fn leader_election_round_limit(prepared: &PreparedRun) -> u64 {
         ))
     } else {
         election
+    }
+}
+
+/// The BFS tree's round limit when a request sets none: `n · 2Δ`, which no
+/// run reaches, since a run takes `(ecc + 1) · 2Δ` rounds and `ecc ≤ n − 1`;
+/// plus the election's `(n − 1) · b · 2Δ` when leader election runs first.
+#[must_use]
+pub fn bfs_tree_round_limit(prepared: &PreparedRun) -> u64 {
+    let graph = &prepared.graph;
+    let n = graph.node_count();
+    let max_degree = (0..n)
+        .filter_map(|node| graph.degree(NodeId(u32::try_from(node).unwrap_or(u32::MAX))))
+        .max()
+        .unwrap_or(0);
+    let ecc_bound = u64::try_from(n.saturating_sub(1)).unwrap_or(u64::MAX);
+    let bfs = ccm_algorithms::bfs_tree::schedule_rounds(ecc_bound, max_degree);
+    if prepared.request.algorithm == Algorithm::LeaderElectionBfs {
+        bfs.saturating_add(ccm_algorithms::leader_election::schedule_rounds(
+            n, max_degree,
+        ))
+    } else {
+        bfs
     }
 }
 
@@ -737,6 +811,8 @@ pub fn algorithm_label(algorithm: Algorithm) -> &'static str {
         Algorithm::RandomWalkDisp => "random_walk_disp",
         Algorithm::FaultTolerantDisp => "fault_tolerant_disp",
         Algorithm::DynamicDisp => "dynamic_disp",
+        Algorithm::BfsTree => "bfs_tree",
+        Algorithm::LeaderElectionBfs => "leader_election_bfs",
     }
 }
 
@@ -778,7 +854,9 @@ pub fn algorithm_kind(algorithm: Algorithm) -> &'static str {
         | Algorithm::LeaderElection
         | Algorithm::Rendezvous
         | Algorithm::FaultTolerantDisp
-        | Algorithm::DynamicDisp => "paper",
+        | Algorithm::DynamicDisp
+        | Algorithm::BfsTree
+        | Algorithm::LeaderElectionBfs => "paper",
         Algorithm::RandomWalkDisp => "reference",
     }
 }

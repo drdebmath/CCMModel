@@ -1,7 +1,8 @@
 //! Properties every algorithm must have, checked once for all six dispersion
-//! and leader election runs, and for rendezvous where they apply. Leader
-//! election runs here in its rooted mode, `RootedDisp` first, because these
-//! tests start every agent on one node.
+//! and leader election runs, and for rendezvous and the BFS tree where they
+//! apply. Leader election runs here in its rooted mode, `RootedDisp` first,
+//! because these tests start every agent on one node; the BFS tree starts
+//! dispersed, so it is checked apart.
 
 mod common;
 
@@ -340,5 +341,49 @@ fn rendezvous_is_deterministic_and_unchanged_by_tracing() {
         };
         assert_eq!(run(false), run(false));
         assert_eq!(run(false), run(true));
+    }
+}
+
+/// The BFS tree is not a dispersion either, and starts one agent per node, so
+/// it too is checked apart: the same input gives the same result, traced or
+/// not, in both root modes.
+#[test]
+fn bfs_tree_is_deterministic_and_unchanged_by_tracing() {
+    use ccm_algorithms::bfs_tree::{simulate, RootChoice};
+    for g in cases() {
+        let starts: Vec<NodeId> = (0..g.node_count())
+            .rev()
+            .map(|node| NodeId(u32::try_from(node).unwrap()))
+            .collect();
+        for root in [RootChoice::Known, RootChoice::Elected] {
+            let run = |traced: bool| {
+                if traced {
+                    let (result, metrics, _) = simulate(
+                        &g,
+                        &starts,
+                        root,
+                        1_000_000,
+                        ComplexityMetrics::default(),
+                        FullTrace::new(),
+                    )
+                    .unwrap();
+                    (result, metrics)
+                } else {
+                    let (result, metrics, _) = simulate(
+                        &g,
+                        &starts,
+                        root,
+                        1_000_000,
+                        ComplexityMetrics::default(),
+                        NoTrace,
+                    )
+                    .unwrap();
+                    (result, metrics)
+                }
+            };
+            assert_eq!(run(false), run(false), "{root:?}");
+            assert_eq!(run(false), run(true), "{root:?}");
+            assert_eq!(run(false).0.termination, Termination::Completed);
+        }
     }
 }

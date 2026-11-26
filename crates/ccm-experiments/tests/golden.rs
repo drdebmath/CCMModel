@@ -2,7 +2,8 @@
 //! `tests/golden/sweep.csv` byte for byte. Rooted runs of every dispersion
 //! algorithm come first, then a multi-start comparison of the algorithms
 //! defined for scattered starts on identical inputs, then leader election
-//! with one agent per node, dispersed and rooted.
+//! with one agent per node, dispersed and rooted, then rendezvous, then the
+//! BFS tree from a known root and after leader election.
 //!
 //! A refactor passes only if it changes no result and no metric. A change that
 //! is meant to alter behaviour regenerates the file in the same commit, with
@@ -147,6 +148,7 @@ fn sweep_csv() -> String {
         }
     }
     results.extend(rendezvous_rows());
+    results.extend(bfs_tree_rows());
     results_to_csv(&results)
 }
 
@@ -176,6 +178,40 @@ fn rendezvous_rows() -> Vec<ccm_experiments::RunResult> {
                         round_limit: None,
                         scheduler: SchedulerModel::Synchronous,
                         labels: labels.clone(),
+                        assumptions: ccm_core::ModelAssumptions::default(),
+                    };
+                    let spec = SweepSpec::new(base).with_seeds(vec![1, 2, 3]);
+                    for result in run_sweep_parallel(&BuiltinRunner, &spec, 4) {
+                        let mut result = result.expect("every golden configuration runs");
+                        result.git_commit = "unknown";
+                        results.push(result);
+                    }
+                }
+            }
+        }
+    }
+    results
+}
+
+/// The BFS tree, from a known root and after leader election, with one agent
+/// per node, dispersed. Each node count is its own sweep, as for leader
+/// election.
+fn bfs_tree_rows() -> Vec<ccm_experiments::RunResult> {
+    let mut results = Vec::new();
+    for algorithm in [Algorithm::BfsTree, Algorithm::LeaderElectionBfs] {
+        for family in FAMILIES {
+            for port_assignment in PORTS {
+                for nodes in [12, 40] {
+                    let base = RunRequest {
+                        algorithm,
+                        graph: GraphSpec::new(family.clone(), nodes),
+                        port_assignment,
+                        placement: PlacementSpec::Dispersed,
+                        agents: nodes,
+                        seed: 1,
+                        round_limit: None,
+                        scheduler: SchedulerModel::Synchronous,
+                        labels: Vec::new(),
                         assumptions: ccm_core::ModelAssumptions::default(),
                     };
                     let spec = SweepSpec::new(base).with_seeds(vec![1, 2, 3]);
