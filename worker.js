@@ -47,6 +47,8 @@ function algorithmSelector(name) {
     case 'rooted_async_random': return wasm.AlgorithmSelector.RootedAsyncRandom;
     case 'leader_election': return wasm.AlgorithmSelector.LeaderElection;
     case 'rendezvous': return wasm.AlgorithmSelector.Rendezvous;
+    case 'bfs_tree': return wasm.AlgorithmSelector.BfsTree;
+    case 'leader_election_bfs': return wasm.AlgorithmSelector.LeaderElectionBfs;
     default: return wasm.AlgorithmSelector.DropAndFreeze;
   }
 }

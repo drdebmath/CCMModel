@@ -46,6 +46,11 @@ pub enum AlgorithmSelector {
     /// Rendezvous of two labelled agents in a tree, with the labels set by
     /// [`WasmSimulation::set_labels`].
     Rendezvous = 8,
+    /// BFS tree by agents from a known root, ID 1: one agent per node,
+    /// dispersed.
+    BfsTree = 9,
+    /// Leader election, then the BFS tree from the elected leader.
+    LeaderElectionBfs = 10,
 }
 
 /// Trace policy. `Bounded` uses the supplied record and sampling limits.
@@ -69,6 +74,7 @@ enum AdapterError {
     GeneralDisp(String),
     LeaderElection(String),
     Rendezvous(String),
+    BfsTree(String),
     Trace(String),
 }
 
@@ -85,6 +91,7 @@ impl fmt::Display for AdapterError {
             | Self::GeneralDisp(message)
             | Self::LeaderElection(message)
             | Self::Rendezvous(message)
+            | Self::BfsTree(message)
             | Self::Trace(message) => f.write_str(message),
         }
     }
@@ -283,6 +290,12 @@ impl WasmSimulation {
             AlgorithmSelector::GeneralDisp => self.run_general_disp(),
             AlgorithmSelector::LeaderElection => self.run_leader_election(),
             AlgorithmSelector::Rendezvous => self.run_rendezvous(),
+            AlgorithmSelector::BfsTree => {
+                self.run_bfs_tree(ccm_algorithms::bfs_tree::RootChoice::Known)
+            }
+            AlgorithmSelector::LeaderElectionBfs => {
+                self.run_bfs_tree(ccm_algorithms::bfs_tree::RootChoice::Elected)
+            }
             AlgorithmSelector::RootedAsync | AlgorithmSelector::RootedAsyncRandom => {
                 self.run_rooted_async()
             }
@@ -665,6 +678,67 @@ impl WasmSimulation {
         }
     }
 
+    fn run_bfs_tree(
+        &self,
+        root: ccm_algorithms::bfs_tree::RootChoice,
+    ) -> Result<SimulationOutput, AdapterError> {
+        use ccm_algorithms::bfs_tree::{simulate, BfsError};
+        let error = |e: BfsError| AdapterError::BfsTree(e.to_string());
+        let (graph, starts, limit) = (&self.graph, &self.starts, self.round_limit);
+        let selector = self.algorithm;
+        match self.trace_mode {
+            TraceMode::Off => {
+                let (result, metrics, _) = simulate(
+                    graph,
+                    starts,
+                    root,
+                    limit,
+                    ComplexityMetrics::default(),
+                    NoTrace,
+                )
+                .map_err(error)?;
+                Ok(output_from_bfs_tree(selector, &result, metrics, None))
+            }
+            TraceMode::Full => {
+                let (result, metrics, recorder) = simulate(
+                    graph,
+                    starts,
+                    root,
+                    limit,
+                    ComplexityMetrics::default(),
+                    FullTrace::new(),
+                )
+                .map_err(error)?;
+                Ok(output_from_bfs_tree(
+                    selector,
+                    &result,
+                    metrics,
+                    Some(encode_trace(&recorder.into_trace(), false)),
+                ))
+            }
+            TraceMode::Bounded => {
+                let recorder = BoundedTrace::new(self.trace_budget())
+                    .map_err(|error| AdapterError::Trace(error.to_string()))?;
+                let (result, metrics, recorder) = simulate(
+                    graph,
+                    starts,
+                    root,
+                    limit,
+                    ComplexityMetrics::default(),
+                    recorder,
+                )
+                .map_err(error)?;
+                let truncated = trace_was_truncated(&recorder);
+                Ok(output_from_bfs_tree(
+                    selector,
+                    &result,
+                    metrics,
+                    Some(encode_trace(&recorder.into_trace(), truncated)),
+                ))
+            }
+        }
+    }
+
     fn run_rendezvous(&self) -> Result<SimulationOutput, AdapterError> {
         use ccm_algorithms::rendezvous::{default_labels, simulate, RendezvousError};
         let labels = if self.labels.is_empty() {
@@ -751,7 +825,9 @@ impl SimulationOutput {
     /// Each agent's output in dense agent order, for algorithms that compute
     /// one; empty for the dispersion algorithms or when the run stopped
     /// early. Leader election: the leader's agent ID, so an agent is the
-    /// leader exactly when its entry is its own index.
+    /// leader exactly when its entry is its own index. BFS tree: three entries
+    /// per agent, its depth, the port at its home leading to its parent (-1 at
+    /// the root) and its number of children.
     pub fn outputs(&self) -> js_sys::Int32Array {
         js_sys::Int32Array::from(self.outputs.as_slice())
     }
@@ -1104,6 +1180,61 @@ fn output_from_general_disp(
         groups,
         rendezvous: None,
         outputs: Vec::new(),
+    }
+}
+
+/// The BFS tree's final state. Outputs are three entries per agent: depth,
+/// parent port or -1, number of children.
+fn output_from_bfs_tree(
+    selector: AlgorithmSelector,
+    result: &ccm_algorithms::bfs_tree::BfsResult,
+    metrics: ComplexityMetrics,
+    trace: Option<RenderPayload>,
+) -> SimulationOutput {
+    let outputs = result.outputs().map_or_else(Vec::new, |outputs| {
+        outputs
+            .iter()
+            .flat_map(|output| match output {
+                AgentOutput::BfsTree {
+                    depth,
+                    parent,
+                    children,
+                } => [
+                    *depth as i32,
+                    parent.map_or(-1, |port| i32::from(port.0)),
+                    i32::from(*children),
+                ],
+                // The BFS tree never decides a leader-election output.
+                AgentOutput::Leader { .. } => [-1, -1, -1],
+            })
+            .collect()
+    });
+    SimulationOutput {
+        algorithm: selector,
+        termination_code: termination_code(&result.termination),
+        positions: result.agents.iter().map(|agent| agent.node.0).collect(),
+        statuses: result
+            .agents
+            .iter()
+            .map(|agent| match agent.home {
+                // At home, settled; away from home, visiting a neighbour.
+                Some(home) if home == agent.node => 0,
+                Some(_) => 2,
+                None => 1,
+            })
+            .collect(),
+        homes: result
+            .agents
+            .iter()
+            .map(|agent| agent.home.map_or(-1, |node| node.0 as i32))
+            .collect(),
+        rounds: metrics.rounds,
+        moves: metrics.agent_moves,
+        probes: metrics.port_probes,
+        trace: trace.unwrap_or_else(empty_payload),
+        groups: Vec::new(),
+        outputs,
+        rendezvous: None,
     }
 }
 
@@ -1853,7 +1984,18 @@ mod tests {
                     at += 7;
                     at += optional(at, 4);
                 }
-                8 => at += 10,
+                // A decided output: the agent, then its kind. Kind 0, a leader:
+                // is-leader and the leader. Kind 1, a BFS tree: the depth, the
+                // parent port or none, and the number of children.
+                8 => {
+                    if bytes[at + 4] == 0 {
+                        at += 10;
+                    } else {
+                        at += 9;
+                        at += optional(at, 2);
+                        at += 2;
+                    }
+                }
                 9 => at += 12,
                 10 => at += 8,
                 other => panic!("unknown event kind {other}"),
@@ -1926,6 +2068,77 @@ mod tests {
             .unwrap();
         assert!(phases[..first_visit].contains(&phase_code(Phase::ProbeOut)));
         assert!(!phases[first_visit..].contains(&phase_code(Phase::ProbeOut)));
+    }
+
+    /// The BFS problem page's graph, A–E = nodes 0–4, with ID 1 at A, 2 at C,
+    /// 3 at E, 4 at B and 5 at D.
+    fn bfs_page_example(
+        algorithm: AlgorithmSelector,
+        mode: TraceMode,
+        limit: u64,
+    ) -> WasmSimulation {
+        WasmSimulation::new(
+            5,
+            &[0, 1, 0, 2, 1, 2, 1, 3, 2, 4, 3, 4],
+            &[0, 2, 4, 1, 3],
+            algorithm,
+            mode,
+            limit,
+            0,
+            1,
+        )
+        .unwrap()
+    }
+
+    /// Depth, parent port (-1 at the root) and children, per agent.
+    const BFS_PAGE_OUTPUTS: [i32; 15] = [0, -1, 2, 1, 0, 1, 2, 0, 0, 1, 0, 1, 2, 0, 0];
+
+    #[test]
+    fn bfs_tree_streams_its_visits_tree_edges_and_outputs() {
+        let output = bfs_page_example(AlgorithmSelector::BfsTree, TraceMode::Full, 1_000)
+            .run_internal()
+            .unwrap();
+        assert_eq!(output.algorithm, AlgorithmSelector::BfsTree);
+        assert_eq!(output.termination_code, 0);
+        assert_eq!((output.rounds, output.probes, output.moves), (18, 12, 24));
+        assert_eq!(output.positions, vec![0, 2, 4, 1, 3]);
+        assert_eq!(output.homes, vec![0, 2, 4, 1, 3]);
+        assert_eq!(output.statuses, vec![0; 5]);
+        assert_eq!(output.outputs, BFS_PAGE_OUTPUTS.to_vec());
+        let (phases, events) = walk_stream(&output.trace.bytes);
+        let count = |codes: &[u8], code: u8| codes.iter().filter(|&&c| c == code).count();
+        assert_eq!(count(&phases, phase_code(Phase::VisitOut)), 9);
+        assert_eq!(count(&phases, phase_code(Phase::VisitBack)), 9);
+        assert_eq!(count(&events, 5), 4, "tree edges");
+        assert_eq!(count(&events, 8), 5, "decided outputs");
+    }
+
+    #[test]
+    fn leader_election_bfs_elects_then_builds_the_same_tree() {
+        let output = bfs_page_example(AlgorithmSelector::LeaderElectionBfs, TraceMode::Full, 1_000)
+            .run_internal()
+            .unwrap();
+        assert_eq!(output.algorithm, AlgorithmSelector::LeaderElectionBfs);
+        assert_eq!(output.termination_code, 0);
+        // The election's (n − 1) · b · 2Δ = 4 · 3 · 6 = 72 rounds, then 18.
+        assert_eq!(output.rounds, 72 + 18);
+        assert_eq!(output.outputs, BFS_PAGE_OUTPUTS.to_vec());
+        let (_, events) = walk_stream(&output.trace.bytes);
+        // Five leader-election outputs, then five BFS outputs.
+        assert_eq!(events.iter().filter(|&&code| code == 8).count(), 10);
+    }
+
+    #[test]
+    fn bfs_tree_gives_no_output_when_stopped_early() {
+        let output = bfs_page_example(AlgorithmSelector::BfsTree, TraceMode::Off, 10)
+            .run_internal()
+            .unwrap();
+        assert_eq!(
+            output.termination_code,
+            termination_code(&Termination::RoundLimitReached { limit: 10 })
+        );
+        assert_eq!(output.rounds, 10);
+        assert!(output.outputs.is_empty());
     }
 
     #[test]
