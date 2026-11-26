@@ -2408,4 +2408,200 @@ pub static CHARTS: &[Chart] = &[
             e("limit", "done", Some("no: next round"), Outer(1)),
         ],
     },
+    // -------------------------------------------------------------- BFS tree
+    Chart {
+        id: "bfs-tree",
+        title: "BFS tree",
+        short: "One layer per phase: depth-d agents visit, depthless agents take depth d + 1",
+        crate_name: "ccm-algorithms",
+        source: "crates/ccm-algorithms/src/bfs_tree.rs",
+        intro: &[
+            "A breadth-first spanning tree built by agents that stand one per node, from a known \
+             root: the `O(DΔ)` method that Chand, Kumar and Molla (arXiv:2506.19365) cite from \
+             their NETYS 2024 paper, as the problem page states it. Not a dispersion: the result \
+             is an output for every agent, its depth, its parent port and its children. \
+             [bfs-tree.md](bfs-tree.md) has the model, the decisions taken where the sources \
+             leave a choice, and the problem page's example round by round.",
+            "Phase `d` is `2Δ` rounds. In its round `2j + 1` every agent of depth `d` with a \
+             port `j` leaves home through it, and in round `2j + 2` comes back. A visited agent \
+             with no depth takes depth `d + 1` and the visitor's home as its parent. An agent \
+             halts at the end of its own phase, so the run takes exactly `(ecc + 1) · 2Δ` \
+             rounds, `ecc` being the root's distance to the farthest node.",
+        ],
+        notes: &[
+            "Every round of a phase is committed, also those in which nobody moves: the agents \
+             keep in step only by counting rounds.",
+            "The first visit wins (bfs-tree.md, decision 1): a host that already has a depth \
+             ignores later visitors, and visitors that arrive in the same round go to the \
+             smallest ID. Each visitor sees who is on the node, so it knows at once whether it \
+             got the child.",
+            "Only depth-`d` agents leave home in phase `d`, so a visit that can give a depth \
+             always finds the node's own agent at home. Two depth-`d` neighbours that visit each \
+             other's homes in the same round meet nobody, which changes nothing: both already \
+             have a depth.",
+            "With leader election first, `leader_election::simulate()` runs to its end and the \
+             elected leader, ID 1, starts the BFS in the next round. A placement other than one \
+             agent per node, or a graph that is not connected, is refused before the first round.",
+            "Round limit: checked before every round; a run stopped early has no outputs.",
+        ],
+        lanes: Lanes::Rows(&[
+            ("Start", 0.0, 2.0),
+            ("Phases", 3.0, 8.0),
+            ("End", 9.0, 10.0),
+        ]),
+        nodes: &[
+            node(
+                "start",
+                "Build the tree",
+                "simulate()",
+                (0.0, 0.0),
+                Entry,
+                Some("simulate"),
+                "Checks the input: n agents, one on each node of a connected graph.",
+            ),
+            node(
+                "elected",
+                "Leader election first?",
+                "RootChoice",
+                (0.0, 1.0),
+                Decision,
+                None,
+                "Known: the agent with ID 1 is the root. Elected: leader election picks it first.",
+            ),
+            node(
+                "elect",
+                "Elect the root",
+                "elect_then_build()",
+                (1.6, 1.0),
+                Step,
+                Some("elect_then_build"),
+                "Runs leader election to its end; the agent that finds itself the leader is the \
+                 root, and the BFS starts in the next round.",
+            ),
+            node(
+                "homes",
+                "Each agent at its home; the root has depth 0",
+                "Bfs::new()",
+                (0.0, 2.0),
+                Step,
+                Some("new"),
+                "Agent `i` has the ID `i + 1`. Every agent but the root starts with no depth, no \
+                 parent and no children.",
+            ),
+            node(
+                "phase",
+                "Phase d: the depth-d agents visit",
+                "build()",
+                (0.0, 3.0),
+                Step,
+                Some("build"),
+                "The visitors are the agents of depth `d`, sorted so that those with a port `j` \
+                 come first.",
+            ),
+            node(
+                "out",
+                "Out: depth-d agents leave by port j",
+                "visit_out()",
+                (0.0, 4.0),
+                Step,
+                Some("visit_out"),
+                "Each visitor that has a port `j` is vacated from its home and crosses it. One \
+                 round.",
+            ),
+            node(
+                "commit",
+                "One synchronous round",
+                "commit()",
+                (-1.5, 4.0),
+                Aside,
+                Some("commit"),
+                "Applies every move of the round together, possibly none, and counts the round.",
+            ),
+            node(
+                "back",
+                "Back: look at the node, then return",
+                "visit_back()",
+                (0.0, 5.0),
+                Step,
+                Some("visit_back"),
+                "Each visitor looks at the node it stands on, then returns through the port it \
+                 arrived by. One round.",
+            ),
+            node(
+                "adopt",
+                "Depthless host takes depth d + 1",
+                "adopt()",
+                (-1.5, 5.0),
+                Aside,
+                Some("adopt"),
+                "Its parent port is the port the visitor came in by; the smallest visitor of the \
+                 round is the parent and records port `j` as a child port.",
+            ),
+            node(
+                "phaseend",
+                "Last port of the phase?",
+                "j = Δ − 1",
+                (0.0, 6.0),
+                Decision,
+                None,
+                "After the back round of port `Δ − 1`.",
+            ),
+            node(
+                "halt",
+                "The depth-d agents halt",
+                "halt()",
+                (0.0, 7.0),
+                Step,
+                Some("halt"),
+                "They have visited every neighbour, so their depth, parent and children are \
+                 final: each outputs them.",
+            ),
+            node(
+                "more",
+                "Any agent of depth d + 1?",
+                "visitors",
+                (0.0, 8.0),
+                Decision,
+                None,
+                "If none, every agent has halted: the run took `(ecc + 1) · 2Δ` rounds.",
+            ),
+            node(
+                "validate",
+                "Every agent home, with a depth",
+                "validate_final()",
+                (0.0, 9.0),
+                Step,
+                Some("validate_final"),
+                "Checks that every agent is settled at home, has a depth and has halted, and that \
+                 there are `n − 1` child records.",
+            ),
+            node(
+                "done",
+                "Completed",
+                "Termination::Completed",
+                (0.0, 10.0),
+                Terminal,
+                None,
+                "Every agent knows its depth, its parent port and its child ports.",
+            ),
+        ],
+        edges: &[
+            e("start", "elected", None, Auto),
+            e("elected", "elect", Some("yes"), Auto),
+            e("elected", "homes", Some("no"), Auto),
+            e("elect", "homes", None, Elbow),
+            e("homes", "phase", None, Auto),
+            e("phase", "out", None, Auto),
+            e("out", "back", None, Auto),
+            e("back", "phaseend", None, Auto),
+            e("phaseend", "out", Some("no: next port"), Around(1)),
+            e("phaseend", "halt", Some("yes"), Auto),
+            e("halt", "more", None, Auto),
+            e("more", "phase", Some("yes: next phase"), Around(2)),
+            e("more", "validate", Some("no"), Auto),
+            e("validate", "done", None, Auto),
+            aside("out", "commit", Some("each round")),
+            aside("back", "adopt", Some("depthless host")),
+        ],
+    },
 ];

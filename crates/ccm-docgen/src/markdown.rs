@@ -19,7 +19,8 @@ notes say why. Read [behavior-spec.md](behavior-spec.md) for Drop-and-Freeze and
 Help-by-Scouts, [p1tree.md](p1tree.md) for P1Tree,
 [rooted-disp.md](rooted-disp.md) for RootedDisp,
 [leader-election.md](leader-election.md) for leader election,
-[rendezvous.md](rendezvous.md) for Rendezvous, and the
+[rendezvous.md](rendezvous.md) for Rendezvous,
+[bfs-tree.md](bfs-tree.md) for the BFS tree, and the
 [gap and trace note](2507.01298-optimal-dispersion-under-asynchrony/gap-and-trace-note.md)
 for RootedAsync, before drawing conclusions from any of them. The interactive version, [`docs.html`](../docs.html),
 explains every box and opens its code.
@@ -74,6 +75,12 @@ together rather than spread out.
 | Port labels | as given; the walk leaves by the port after the entry port |
 | Tree | the graph itself; refused if it is not one |
 | Stops when | both agents stand on one node at the end of a round, or the round limit |
+
+The BFS tree is not a dispersion either: like leader election it starts where the
+dispersions end, one agent per node, and every agent outputs its depth, its parent
+port and its children. Its cost is fixed by the root's eccentricity and `Δ`:
+exactly `(ecc + 1) · 2Δ` rounds, whatever the port labels; the labels change only
+which BFS tree it builds.
 ";
 
 /// Text for a mermaid label: quotes and angle brackets as entities.
