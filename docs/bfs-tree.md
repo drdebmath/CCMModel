@@ -7,13 +7,11 @@ layer per **phase**. The problem page is
 on Mobility Matters, and this document is written from its algorithm and its
 animation.
 
-> **Status.** This document comes first, as for leader election. The algorithm
-> needs the dispersed start and the per-agent output that leader election adds
-> ([leader-election.md](leader-election.md), PR #11), so it is written once that
-> PR is merged. It will be `crates/ccm-algorithms/src/bfs_tree.rs` with tests in
-> `crates/ccm-experiments/tests/bfs_tree.rs`; the CLI will accept
-> `--algorithm bfs-tree`, and CSV rows will carry `bfs_tree` and
-> `algorithm_kind = paper`.
+> **Where it lives.** The algorithm is `crates/ccm-algorithms/src/bfs_tree.rs`
+> and its tests `crates/ccm-experiments/tests/bfs_tree.rs`. It reuses the
+> dispersed start, the per-agent output and the elected leader that leader
+> election added ([leader-election.md](leader-election.md)). The CLI name
+> `bfs-tree`, the browser view and the flowchart follow.
 
 ## Sources
 
@@ -172,9 +170,15 @@ form? Until then the children are stored and the memory reported honestly.
 ## Per-agent output
 
 Every agent ends knowing its depth, its parent port (none at the root) and its
-child ports. The leaves are the agents with no child ports. This extends the
-per-agent output leader election adds; the exact shape on the result, the trace
-and the WASM stream is fixed with the implementation.
+child ports. The leaves are the agents with no child ports.
+
+The per-agent output that leader election added gains a variant,
+`AgentOutput::BfsTree { depth, parent, children }`, where `children` is how
+many child ports the agent has. The ports themselves are on the typed result
+(`BfsAgent::child_ports`), and each tree edge is in the trace as a
+`TreeEdgeAdded` event with the ports at both ends, recorded in the round of the
+adoption. An agent's output is recorded when it halts, at the end of its own
+phase.
 
 ## Worked example
 

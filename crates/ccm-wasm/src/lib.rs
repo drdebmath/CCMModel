@@ -1117,6 +1117,8 @@ fn output_from_leader_election(
             .iter()
             .map(|output| match output {
                 AgentOutput::Leader { leader, .. } => leader.0 as i32,
+                // Leader election never decides a BFS output.
+                AgentOutput::BfsTree { .. } => -1,
             })
             .collect()
     });
@@ -1544,6 +1546,8 @@ fn encode_event(bytes: &mut Vec<u8>, step: u64, event: &SimulationEvent) {
         }
         // The agent, then the output's kind and its fields. Kind 0 is a
         // leader-election output: is-leader as one byte, then the leader.
+        // Kind 1 is a BFS-tree output: the depth, the parent port or none,
+        // then the number of children.
         SimulationEvent::OutputDecided { agent, output } => {
             bytes.push(8);
             put_u32(bytes, agent.0);
@@ -1552,6 +1556,16 @@ fn encode_event(bytes: &mut Vec<u8>, step: u64, event: &SimulationEvent) {
                     bytes.push(0);
                     bytes.push(u8::from(*is_leader));
                     put_u32(bytes, leader.0);
+                }
+                AgentOutput::BfsTree {
+                    depth,
+                    parent,
+                    children,
+                } => {
+                    bytes.push(1);
+                    put_u32(bytes, *depth);
+                    put_optional_u16(bytes, parent.map(|port| port.0));
+                    put_u16(bytes, *children);
                 }
             }
         }
