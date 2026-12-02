@@ -13,7 +13,10 @@ mod sweep;
 mod transitions;
 
 pub use csv::{results_to_csv, results_to_json, CSV_HEADER};
-pub use graphs::{generate_graph, GraphFamily, GraphGenerationError, GraphSpec};
+pub use graphs::{
+    generate_directed_graph, generate_graph, generate_graph_with_direction, GraphFamily,
+    GraphGenerationError, GraphSpec,
+};
 pub use placements::{place_agents, PlacementError, PlacementSpec};
 pub use runner::{
     check_placement, default_round_limit, execute_many_parallel, execute_one,

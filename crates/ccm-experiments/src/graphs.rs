@@ -1,6 +1,9 @@
 #![allow(clippy::cast_possible_truncation)]
 
-use ccm_core::{DeterministicRng, GraphError, NodeId, PortAssignment, PortEdge, PortGraph, PortId};
+use ccm_core::{
+    DeterministicRng, EdgeDirection, GraphError, NodeId, PortAssignment, PortEdge, PortGraph,
+    PortId,
+};
 use core::fmt;
 use std::collections::BTreeSet;
 
@@ -31,6 +34,22 @@ pub enum GraphFamily {
     /// A seeded tree drawn uniformly among the labelled trees on `nodes`
     /// nodes, from a random Prüfer sequence.
     RandomTree,
+    /// The `d`-dimensional hypercube: `nodes` must be `2^d`, and nodes differ
+    /// in one bit of their ID exactly when they are adjacent.
+    Hypercube,
+    /// The complete bipartite graph `K_{a,b}` with `a + b = nodes`. `left` is
+    /// `a`, the nodes `0..a`; `None` splits the nodes as evenly as possible.
+    Bipartite {
+        left: Option<usize>,
+    },
+    /// A perfect `branching`-ary tree: every internal node has exactly
+    /// `branching` children and every leaf has the same depth, so `nodes` must
+    /// be `1 + b + b^2 + ... + b^h`. `branching` is at least 2. Unlike
+    /// [`GraphFamily::Tree`], which fills the last level partially, any other
+    /// size is refused.
+    BalancedTree {
+        branching: usize,
+    },
 }
 
 impl GraphFamily {
@@ -50,6 +69,10 @@ impl GraphFamily {
                 format!("random-bounded:{max_degree}")
             }
             Self::RandomTree => "random-tree".to_owned(),
+            Self::Hypercube => "hypercube".to_owned(),
+            Self::Bipartite { left: None } => "bipartite".to_owned(),
+            Self::Bipartite { left: Some(left) } => format!("bipartite:{left}"),
+            Self::BalancedTree { branching } => format!("balanced-tree:{branching}"),
         }
     }
 }
@@ -86,10 +109,21 @@ impl GraphSpec {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum GraphGenerationError {
-    InvalidSize { family: String, nodes: usize },
-    InvalidParameter { family: String, parameter: usize },
+    InvalidSize {
+        family: String,
+        nodes: usize,
+    },
+    InvalidParameter {
+        family: String,
+        parameter: usize,
+    },
     ExplicitPortsMissing,
-    ExplicitPortsSize { expected: usize, actual: usize },
+    /// Explicit port tables describe undirected graphs only.
+    ExplicitDirectedPorts,
+    ExplicitPortsSize {
+        expected: usize,
+        actual: usize,
+    },
     Core(GraphError),
 }
 
@@ -181,6 +215,97 @@ pub fn generate_graph(
     PortGraph::from_port_tables(ports).map_err(Into::into)
 }
 
+/// Generates a deterministic directed port-labelled graph for a structured
+/// family: separate out-ports and in-ports at every node.
+///
+/// A cycle is oriented one way round, so every node has one out-port and one
+/// in-port. Every other family keeps both arcs of each of its edges, which
+/// leaves the graph strongly connected but gives each arc its own out-port at
+/// its tail and in-port at its head. Canonical ports are ordered by the
+/// neighbour's ID; random and adversarial assignments reorder the out-ports
+/// and the in-ports of each node independently.
+///
+/// # Errors
+///
+/// Returns an error for an invalid family size, degree overflow, or explicit
+/// port tables (which describe undirected graphs only).
+///
+/// # Panics
+///
+/// Panics only if the internally built adjacency loses an entry, which would
+/// be an implementation defect.
+pub fn generate_directed_graph(
+    spec: &GraphSpec,
+    assignment: PortAssignment,
+    seed: u64,
+) -> Result<PortGraph, GraphGenerationError> {
+    if assignment == PortAssignment::Explicit {
+        return Err(GraphGenerationError::ExplicitDirectedPorts);
+    }
+    let nodes = spec.nodes;
+    let edges = family_edges(&spec.family, nodes, seed)?;
+    let mut out_adjacency = vec![Vec::new(); nodes];
+    let mut in_adjacency = vec![Vec::new(); nodes];
+    let oriented = matches!(spec.family, GraphFamily::Cycle);
+    for &(a, b) in &edges {
+        out_adjacency[a.index()].push(b);
+        in_adjacency[b.index()].push(a);
+        if !oriented {
+            out_adjacency[b.index()].push(a);
+            in_adjacency[a.index()].push(b);
+        }
+    }
+    let mut rng = DeterministicRng::new(seed);
+    for list in out_adjacency.iter_mut().chain(in_adjacency.iter_mut()) {
+        list.sort_unstable();
+        match assignment {
+            PortAssignment::Random => rng.shuffle(list),
+            PortAssignment::Adversarial => list.reverse(),
+            _ => {}
+        }
+    }
+    let position = |list: &[NodeId], wanted: usize| {
+        list.iter()
+            .position(|candidate| candidate.index() == wanted)
+            .expect("every arc is listed at both of its ends")
+    };
+    let mut out_tables = vec![Vec::<PortEdge>::new(); nodes];
+    let mut in_tables = vec![Vec::<PortEdge>::new(); nodes];
+    for source in 0..nodes {
+        for &target in &out_adjacency[source] {
+            out_tables[source].push(PortEdge {
+                neighbor: target,
+                remote_port: PortId(position(&in_adjacency[target.index()], source) as u16),
+            });
+        }
+        for &origin in &in_adjacency[source] {
+            in_tables[source].push(PortEdge {
+                neighbor: origin,
+                remote_port: PortId(position(&out_adjacency[origin.index()], source) as u16),
+            });
+        }
+    }
+    PortGraph::from_directed_port_tables(out_tables, in_tables).map_err(Into::into)
+}
+
+/// Generates the graph in the given direction: [`generate_graph`] for
+/// undirected edges, [`generate_directed_graph`] for directed ones.
+///
+/// # Errors
+///
+/// As the generator for the chosen direction.
+pub fn generate_graph_with_direction(
+    spec: &GraphSpec,
+    assignment: PortAssignment,
+    seed: u64,
+    direction: EdgeDirection,
+) -> Result<PortGraph, GraphGenerationError> {
+    match direction {
+        EdgeDirection::Undirected => generate_graph(spec, assignment, seed),
+        EdgeDirection::Directed => generate_directed_graph(spec, assignment, seed),
+    }
+}
+
 fn family_edges(
     family: &GraphFamily,
     nodes: usize,
@@ -261,8 +386,97 @@ fn family_edges(
         GraphFamily::RandomTree => {
             edges = random_tree_edges(nodes, seed);
         }
+        GraphFamily::Hypercube => edges = hypercube_edges(nodes, family_name)?,
+        GraphFamily::Bipartite { left } => edges = bipartite_edges(nodes, *left, family_name)?,
+        GraphFamily::BalancedTree { branching } => {
+            edges = balanced_tree_edges(nodes, *branching, family_name)?;
+        }
     }
     Ok(edges)
+}
+
+fn hypercube_edges(
+    nodes: usize,
+    family: String,
+) -> Result<Vec<(NodeId, NodeId)>, GraphGenerationError> {
+    if nodes == 0 || !nodes.is_power_of_two() {
+        return Err(GraphGenerationError::InvalidSize { family, nodes });
+    }
+    let mut edges = Vec::new();
+    for node in 0..nodes {
+        for bit in 0..nodes.trailing_zeros() {
+            let neighbor = node ^ (1 << bit);
+            if node < neighbor {
+                edges.push((NodeId(node as u32), NodeId(neighbor as u32)));
+            }
+        }
+    }
+    Ok(edges)
+}
+
+fn bipartite_edges(
+    nodes: usize,
+    left: Option<usize>,
+    family: String,
+) -> Result<Vec<(NodeId, NodeId)>, GraphGenerationError> {
+    if nodes < 2 {
+        return Err(GraphGenerationError::InvalidSize { family, nodes });
+    }
+    let left = left.unwrap_or(nodes / 2);
+    if left == 0 || left >= nodes {
+        return Err(GraphGenerationError::InvalidParameter {
+            family,
+            parameter: left,
+        });
+    }
+    let mut edges = Vec::with_capacity(left * (nodes - left));
+    for a in 0..left {
+        for b in left..nodes {
+            edges.push((NodeId(a as u32), NodeId(b as u32)));
+        }
+    }
+    Ok(edges)
+}
+
+fn balanced_tree_edges(
+    nodes: usize,
+    branching: usize,
+    family: String,
+) -> Result<Vec<(NodeId, NodeId)>, GraphGenerationError> {
+    if branching < 2 {
+        return Err(GraphGenerationError::InvalidParameter {
+            family,
+            parameter: branching,
+        });
+    }
+    if !is_perfect_tree_size(nodes, branching) {
+        return Err(GraphGenerationError::InvalidSize { family, nodes });
+    }
+    Ok((1..nodes)
+        .map(|child| {
+            (
+                NodeId(((child - 1) / branching) as u32),
+                NodeId(child as u32),
+            )
+        })
+        .collect())
+}
+
+/// Whether `nodes == 1 + b + b^2 + ... + b^h` for some `h >= 0`.
+fn is_perfect_tree_size(nodes: usize, branching: usize) -> bool {
+    let mut total = 1_usize;
+    let mut level = 1_usize;
+    while total < nodes {
+        let Some(next) = level.checked_mul(branching) else {
+            return false;
+        };
+        level = next;
+        let Some(sum) = total.checked_add(level) else {
+            return false;
+        };
+        total = sum;
+    }
+    total == nodes
 }
 
 /// A uniformly random labelled tree: decode a random Prüfer sequence of
@@ -487,5 +701,255 @@ mod tests {
             result,
             Err(GraphGenerationError::InvalidSize { .. })
         ));
+    }
+
+    fn spec(family: GraphFamily, nodes: usize) -> GraphSpec {
+        GraphSpec::new(family, nodes)
+    }
+
+    fn degrees(graph: &PortGraph) -> Vec<u16> {
+        (0..graph.node_count())
+            .map(|node| graph.degree(NodeId(node as u32)).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn hypercube_has_dimension_regular_bit_flip_edges() {
+        for dimension in 0..6_u32 {
+            let nodes = 1_usize << dimension;
+            let graph = generate_graph(
+                &spec(GraphFamily::Hypercube, nodes),
+                PortAssignment::Canonical,
+                1,
+            )
+            .unwrap();
+            graph.validate().unwrap();
+            assert_eq!(graph.node_count(), nodes);
+            assert_eq!(graph.edge_count(), nodes * dimension as usize / 2);
+            assert!(degrees(&graph).iter().all(|&d| u32::from(d) == dimension));
+            for node in 0..nodes {
+                for (_, edge) in graph.ports(NodeId(node as u32)) {
+                    assert_eq!((node ^ edge.neighbor.index()).count_ones(), 1);
+                }
+            }
+        }
+        for bad in [0, 3, 6, 12] {
+            assert!(matches!(
+                generate_graph(
+                    &spec(GraphFamily::Hypercube, bad),
+                    PortAssignment::Canonical,
+                    1
+                ),
+                Err(GraphGenerationError::InvalidSize { .. })
+            ));
+        }
+        assert_eq!(GraphFamily::Hypercube.label(), "hypercube");
+    }
+
+    #[test]
+    fn bipartite_is_complete_between_its_sides() {
+        let graph = generate_graph(
+            &spec(GraphFamily::Bipartite { left: Some(2) }, 7),
+            PortAssignment::Canonical,
+            1,
+        )
+        .unwrap();
+        graph.validate().unwrap();
+        assert_eq!(graph.edge_count(), 2 * 5);
+        assert_eq!(degrees(&graph), vec![5, 5, 2, 2, 2, 2, 2]);
+        for node in 0..7 {
+            for (_, edge) in graph.ports(NodeId(node)) {
+                assert_ne!(node < 2, edge.neighbor.index() < 2, "edges cross the sides");
+            }
+        }
+        let even = generate_graph(
+            &spec(GraphFamily::Bipartite { left: None }, 8),
+            PortAssignment::Random,
+            4,
+        )
+        .unwrap();
+        assert_eq!(even.edge_count(), 16);
+        let odd = generate_graph(
+            &spec(GraphFamily::Bipartite { left: None }, 5),
+            PortAssignment::Random,
+            4,
+        )
+        .unwrap();
+        assert_eq!(odd.edge_count(), 6);
+        for (family, nodes) in [
+            (GraphFamily::Bipartite { left: Some(0) }, 4),
+            (GraphFamily::Bipartite { left: Some(4) }, 4),
+        ] {
+            assert!(matches!(
+                generate_graph(&spec(family, nodes), PortAssignment::Canonical, 1),
+                Err(GraphGenerationError::InvalidParameter { .. })
+            ));
+        }
+        assert!(generate_graph(
+            &spec(GraphFamily::Bipartite { left: None }, 1),
+            PortAssignment::Canonical,
+            1
+        )
+        .is_err());
+        assert_eq!(GraphFamily::Bipartite { left: None }.label(), "bipartite");
+        assert_eq!(
+            GraphFamily::Bipartite { left: Some(3) }.label(),
+            "bipartite:3"
+        );
+    }
+
+    #[test]
+    fn balanced_tree_is_perfect() {
+        let graph = generate_graph(
+            &spec(GraphFamily::BalancedTree { branching: 3 }, 13),
+            PortAssignment::Canonical,
+            1,
+        )
+        .unwrap();
+        graph.validate().unwrap();
+        assert_eq!(graph.edge_count(), 12);
+        // The root has 3 children, the 3 inner nodes have 3 children and a
+        // parent, the 9 leaves have a parent only.
+        let mut counts = degrees(&graph);
+        counts.sort_unstable();
+        assert_eq!(counts, [1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 4, 4, 4]);
+        for size in [1, 3, 7, 15, 31] {
+            assert!(generate_graph(
+                &spec(GraphFamily::BalancedTree { branching: 2 }, size),
+                PortAssignment::Random,
+                2
+            )
+            .is_ok());
+        }
+        for size in [2, 4, 5, 6, 8, 14] {
+            assert!(matches!(
+                generate_graph(
+                    &spec(GraphFamily::BalancedTree { branching: 2 }, size),
+                    PortAssignment::Canonical,
+                    1
+                ),
+                Err(GraphGenerationError::InvalidSize { .. })
+            ));
+        }
+        assert!(matches!(
+            generate_graph(
+                &spec(GraphFamily::BalancedTree { branching: 1 }, 3),
+                PortAssignment::Canonical,
+                1
+            ),
+            Err(GraphGenerationError::InvalidParameter { .. })
+        ));
+        // The existing heap-shaped Tree still accepts a partial last level.
+        assert!(generate_graph(
+            &spec(GraphFamily::Tree { branching: 2 }, 6),
+            PortAssignment::Canonical,
+            1
+        )
+        .is_ok());
+        assert_eq!(
+            GraphFamily::BalancedTree { branching: 2 }.label(),
+            "balanced-tree:2"
+        );
+    }
+
+    #[test]
+    fn existing_grid_and_tree_families_are_unchanged() {
+        let grid = generate_graph(
+            &spec(GraphFamily::Grid { columns: 4 }, 12),
+            PortAssignment::Canonical,
+            1,
+        )
+        .unwrap();
+        assert_eq!(grid.edge_count(), 17);
+        let tree = generate_graph(
+            &spec(GraphFamily::Tree { branching: 2 }, 7),
+            PortAssignment::Canonical,
+            1,
+        )
+        .unwrap();
+        assert_eq!(tree.edge_count(), 6);
+    }
+
+    #[test]
+    fn directed_cycle_is_oriented_one_way() {
+        let graph =
+            generate_directed_graph(&spec(GraphFamily::Cycle, 5), PortAssignment::Canonical, 1)
+                .unwrap();
+        graph.validate().unwrap();
+        assert!(graph.is_directed());
+        assert_eq!(graph.edge_count(), 5);
+        for node in 0..5_u32 {
+            assert_eq!(graph.out_degree(NodeId(node)), Some(1));
+            assert_eq!(graph.in_degree(NodeId(node)), Some(1));
+            let edge = graph.traverse(NodeId(node), PortId(0)).unwrap();
+            assert_eq!(edge.neighbor, NodeId((node + 1) % 5));
+        }
+    }
+
+    #[test]
+    fn other_directed_families_keep_both_arcs_with_separate_ports() {
+        for assignment in [
+            PortAssignment::Canonical,
+            PortAssignment::Random,
+            PortAssignment::Adversarial,
+        ] {
+            for family in [
+                GraphFamily::Path,
+                GraphFamily::Star,
+                GraphFamily::Complete,
+                GraphFamily::Hypercube,
+                GraphFamily::Tree { branching: 2 },
+            ] {
+                let nodes = 8;
+                let undirected =
+                    generate_graph(&spec(family.clone(), nodes), assignment, 3).unwrap();
+                let directed =
+                    generate_directed_graph(&spec(family, nodes), assignment, 3).unwrap();
+                directed.validate().unwrap();
+                assert!(directed.is_directed());
+                assert_eq!(directed.edge_count(), 2 * undirected.edge_count());
+                for node in 0..nodes as u32 {
+                    let id = NodeId(node);
+                    assert_eq!(directed.out_degree(id), undirected.degree(id));
+                    assert_eq!(directed.in_degree(id), undirected.degree(id));
+                    // The arc u -> v is matched by the arc v -> u.
+                    for (_, edge) in directed.ports(id) {
+                        assert!(directed
+                            .ports(edge.neighbor)
+                            .any(|(_, back)| back.neighbor == id));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn directed_generation_is_reproducible_and_refuses_explicit_tables() {
+        let family = spec(GraphFamily::Complete, 6);
+        let first = generate_directed_graph(&family, PortAssignment::Random, 9).unwrap();
+        assert_eq!(
+            first,
+            generate_directed_graph(&family, PortAssignment::Random, 9).unwrap()
+        );
+        assert_eq!(
+            generate_directed_graph(&family, PortAssignment::Explicit, 9),
+            Err(GraphGenerationError::ExplicitDirectedPorts)
+        );
+        let via_direction = generate_graph_with_direction(
+            &family,
+            PortAssignment::Random,
+            9,
+            EdgeDirection::Directed,
+        )
+        .unwrap();
+        assert_eq!(first, via_direction);
+        let undirected = generate_graph_with_direction(
+            &family,
+            PortAssignment::Random,
+            9,
+            EdgeDirection::Undirected,
+        )
+        .unwrap();
+        assert!(!undirected.is_directed());
     }
 }

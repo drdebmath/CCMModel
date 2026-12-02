@@ -4,6 +4,10 @@ pub enum InvalidConfiguration {
     TooManyAgents { agents: usize, nodes: usize },
     InvalidPlacement,
     InvalidPortGraph,
+    InvalidDynamics,
+    InvalidFaults,
+    InvalidCommunication,
+    InvalidNodeMemory,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

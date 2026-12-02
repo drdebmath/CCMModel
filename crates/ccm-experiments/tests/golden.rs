@@ -63,6 +63,7 @@ fn sweep_csv() -> String {
                     round_limit: None,
                     scheduler,
                     labels: Vec::new(),
+                    assumptions: ccm_core::ModelAssumptions::default(),
                 };
                 let spec = SweepSpec::new(base)
                     .with_node_counts(vec![12, 40])
@@ -98,6 +99,7 @@ fn sweep_csv() -> String {
                         round_limit: None,
                         scheduler: SchedulerModel::Synchronous,
                         labels: Vec::new(),
+                        assumptions: ccm_core::ModelAssumptions::default(),
                     };
                     let spec = SweepSpec::new(base)
                         .with_node_counts(vec![12, 40])
@@ -132,6 +134,7 @@ fn sweep_csv() -> String {
                         round_limit: None,
                         scheduler: SchedulerModel::Synchronous,
                         labels: Vec::new(),
+                        assumptions: ccm_core::ModelAssumptions::default(),
                     };
                     let spec = SweepSpec::new(base).with_seeds(vec![1, 2, 3]);
                     for result in run_sweep_parallel(&BuiltinRunner, &spec, 4) {
@@ -173,6 +176,7 @@ fn rendezvous_rows() -> Vec<ccm_experiments::RunResult> {
                         round_limit: None,
                         scheduler: SchedulerModel::Synchronous,
                         labels: labels.clone(),
+                        assumptions: ccm_core::ModelAssumptions::default(),
                     };
                     let spec = SweepSpec::new(base).with_seeds(vec![1, 2, 3]);
                     for result in run_sweep_parallel(&BuiltinRunner, &spec, 4) {

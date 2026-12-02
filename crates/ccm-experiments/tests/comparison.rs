@@ -32,6 +32,7 @@ fn request(
         round_limit: None,
         scheduler: SchedulerModel::Synchronous,
         labels: Vec::new(),
+        assumptions: ccm_core::ModelAssumptions::default(),
     }
 }
 

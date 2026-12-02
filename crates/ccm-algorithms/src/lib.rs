@@ -17,6 +17,7 @@ pub mod general_disp;
 pub mod help_by_scouts;
 pub mod leader_election;
 pub mod p1tree;
+pub mod random_walk_disp;
 pub mod rendezvous;
 pub mod rooted_async;
 pub mod rooted_disp;

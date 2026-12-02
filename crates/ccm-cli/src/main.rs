@@ -1,4 +1,8 @@
-use ccm_core::{Algorithm, ComplexityMetrics, NodeId, PortAssignment, SchedulerModel};
+use ccm_core::{
+    AgentIdModel, Algorithm, CommunicationModel, ComplexityMetrics, EdgeDirection, EdgeDynamics,
+    FaultModel, ModelAssumptions, NodeId, NodeIdModel, NodeMemoryModel, PortAssignment,
+    SchedulerModel,
+};
 use ccm_experiments::{
     execute_one, general_disp_transitions, prepare_run, results_to_csv, results_to_json,
     rooted_async_schedule, run_sweep_parallel, transitions_to_csv, BuiltinRunner, GraphFamily,
@@ -69,6 +73,7 @@ struct Options {
     scheduler: SchedulerModel,
     labels: Vec<u32>,
     json: bool,
+    assumptions: ModelAssumptions,
 }
 
 impl Options {
@@ -86,6 +91,7 @@ impl Options {
             scheduler: SchedulerModel::Synchronous,
             labels: Vec::new(),
             json: false,
+            assumptions: ModelAssumptions::default(),
         };
         let mut index = 0;
         while index < values.len() {
@@ -110,6 +116,22 @@ impl Options {
                 "--scheduler" => options.scheduler = parse_scheduler(value(&mut index)?)?,
                 "--labels" => options.labels = parse_list(value(&mut index)?)?,
                 "--json" => options.json = true,
+                "--dynamics" => options.assumptions.dynamics = parse_dynamics(value(&mut index)?)?,
+                "--direction" => {
+                    options.assumptions.direction = parse_direction(value(&mut index)?)?;
+                }
+                "--faults" => options.assumptions.faults = parse_faults(value(&mut index)?)?,
+                "--comm" | "--communication" => {
+                    options.assumptions.communication = parse_comm(value(&mut index)?)?;
+                }
+                "--whiteboard" => {
+                    options.assumptions.node_memory = parse_whiteboard(value(&mut index)?)?;
+                }
+                "--agent-ids" => {
+                    options.assumptions.agent_ids = parse_agent_ids(value(&mut index)?)?;
+                }
+                "--node-ids" => options.assumptions.node_ids = parse_node_ids(value(&mut index)?)?,
+                "--allow-crowded" => options.assumptions.allow_crowded = true,
                 "--help" | "-h" => {
                     print_help();
                     return Err(CliError::Help);
@@ -211,6 +233,7 @@ fn request(options: &Options, nodes: usize, agents: usize, seed: u64) -> RunRequ
         round_limit: options.round_limit,
         scheduler: options.scheduler,
         labels: options.labels.clone(),
+        assumptions: options.assumptions,
     }
 }
 
@@ -312,6 +335,9 @@ fn parse_algorithm(value: &str) -> Result<Algorithm, CliError> {
         "general-disp" | "general_disp" | "generaldisp" => Ok(Algorithm::GeneralDisp),
         "leader-election" | "leader_election" | "leaderelection" => Ok(Algorithm::LeaderElection),
         "rendezvous" => Ok(Algorithm::Rendezvous),
+        "random-walk-disp" | "random_walk_disp" | "randomwalkdisp" | "random-walk" => {
+            Ok(Algorithm::RandomWalkDisp)
+        }
         _ => Err(CliError::Parse(format!("unknown algorithm {value:?}"))),
     }
 }
@@ -325,6 +351,15 @@ fn parse_graph(value: &str) -> Result<GraphFamily, CliError> {
         "tree" => Ok(GraphFamily::Tree { branching: 2 }),
         "grid" => Ok(GraphFamily::Grid { columns: 3 }),
         "random-tree" => Ok(GraphFamily::RandomTree),
+        "hypercube" => Ok(GraphFamily::Hypercube),
+        "bipartite" => Ok(GraphFamily::Bipartite { left: None }),
+        "balanced-tree" => Ok(GraphFamily::BalancedTree { branching: 2 }),
+        value if value.starts_with("bipartite:") => Ok(GraphFamily::Bipartite {
+            left: Some(parse_value(&value[10..])?),
+        }),
+        value if value.starts_with("balanced-tree:") => Ok(GraphFamily::BalancedTree {
+            branching: parse_value(&value[14..])?,
+        }),
         value if value.starts_with("tree:") => Ok(GraphFamily::Tree {
             branching: parse_value(&value[5..])?,
         }),
@@ -338,6 +373,124 @@ fn parse_graph(value: &str) -> Result<GraphFamily, CliError> {
             max_degree: parse_value(&value[15..])?,
         }),
         _ => Err(CliError::Parse(format!("unknown graph {value:?}"))),
+    }
+}
+
+fn parse_dynamics(value: &str) -> Result<EdgeDynamics, CliError> {
+    match value {
+        "static" => Ok(EdgeDynamics::Static),
+        "1-interval" | "one-interval" | "1-interval-connected" => {
+            Ok(EdgeDynamics::OneIntervalConnected)
+        }
+        value if value.starts_with("periodic:") => {
+            let period: u32 = parse_value(&value[9..])?;
+            let dynamics = EdgeDynamics::Periodic { period };
+            dynamics.validate().map_err(|_| {
+                CliError::Parse(format!(
+                    "periodic dynamics need a period of at least 2, got {period}"
+                ))
+            })?;
+            Ok(dynamics)
+        }
+        _ => Err(CliError::Parse(format!(
+            "unknown dynamics {value:?}; expected static, 1-interval or periodic:K"
+        ))),
+    }
+}
+
+fn parse_direction(value: &str) -> Result<EdgeDirection, CliError> {
+    match value {
+        "undirected" => Ok(EdgeDirection::Undirected),
+        "directed" => Ok(EdgeDirection::Directed),
+        _ => Err(CliError::Parse(format!(
+            "unknown direction {value:?}; expected undirected or directed"
+        ))),
+    }
+}
+
+fn parse_faults(value: &str) -> Result<FaultModel, CliError> {
+    let count = |text: &str| -> Result<usize, CliError> {
+        let count: usize = parse_value(text)?;
+        if count == 0 {
+            return Err(CliError::Parse(
+                "a fault model needs at least one faulty agent; use none for no faults".to_owned(),
+            ));
+        }
+        Ok(count)
+    };
+    match value {
+        "none" => Ok(FaultModel::None),
+        value if value.starts_with("crash:") => Ok(FaultModel::Crash {
+            count: count(&value[6..])?,
+        }),
+        value if value.starts_with("weak-byzantine:") => Ok(FaultModel::WeakByzantine {
+            count: count(&value[15..])?,
+        }),
+        value if value.starts_with("strong-byzantine:") => Ok(FaultModel::StrongByzantine {
+            count: count(&value[17..])?,
+        }),
+        _ => Err(CliError::Parse(format!(
+            "unknown faults {value:?}; expected none, crash:F, weak-byzantine:F or strong-byzantine:F"
+        ))),
+    }
+}
+
+fn parse_comm(value: &str) -> Result<CommunicationModel, CliError> {
+    match value {
+        "none" => Ok(CommunicationModel::None),
+        "local" => Ok(CommunicationModel::Local),
+        "global" => Ok(CommunicationModel::Global),
+        value if value.starts_with("h-hop:") => {
+            let hops: usize = parse_value(&value[6..])?;
+            if hops == 0 {
+                return Err(CliError::Parse(
+                    "h-hop needs H of at least 1; use local for 0 hops".to_owned(),
+                ));
+            }
+            Ok(CommunicationModel::HHop(hops))
+        }
+        _ => Err(CliError::Parse(format!(
+            "unknown communication {value:?}; expected none, local, h-hop:H or global"
+        ))),
+    }
+}
+
+fn parse_whiteboard(value: &str) -> Result<NodeMemoryModel, CliError> {
+    match value {
+        "none" => Ok(NodeMemoryModel::None),
+        value if value.starts_with("bits:") => {
+            let max_bits: usize = parse_value(&value[5..])?;
+            if max_bits == 0 {
+                return Err(CliError::Parse(
+                    "a whiteboard needs at least 1 bit; use none for no whiteboard".to_owned(),
+                ));
+            }
+            Ok(NodeMemoryModel::Whiteboard { max_bits })
+        }
+        _ => Err(CliError::Parse(format!(
+            "unknown whiteboard {value:?}; expected none or bits:B"
+        ))),
+    }
+}
+
+fn parse_agent_ids(value: &str) -> Result<AgentIdModel, CliError> {
+    match value {
+        "unique" => Ok(AgentIdModel::Unique),
+        "homonymous" => Ok(AgentIdModel::Homonymous),
+        "anonymous" => Ok(AgentIdModel::Anonymous),
+        _ => Err(CliError::Parse(format!(
+            "unknown agent ids {value:?}; expected unique, homonymous or anonymous"
+        ))),
+    }
+}
+
+fn parse_node_ids(value: &str) -> Result<NodeIdModel, CliError> {
+    match value {
+        "anonymous" => Ok(NodeIdModel::Anonymous),
+        "labelled" | "labeled" => Ok(NodeIdModel::Labelled),
+        _ => Err(CliError::Parse(format!(
+            "unknown node ids {value:?}; expected anonymous or labelled"
+        ))),
     }
 }
 
@@ -403,7 +556,7 @@ where
 
 fn print_help() {
     println!(
-        "ccm commands:\n  validate [options]  generate and validate one deterministic run\n  run [options]       execute one run and emit CSV\n  sweep [options]     execute independent runs and emit CSV\n  events [options]    trace one rooted-async run: every DFS step and probe, as CSV\n  transitions [options]  general-disp only: role transitions and merges of one run as CSV\n\noptions:\n  --algorithm drop-and-freeze|help-by-scouts|p1tree|rooted-async|rooted-disp|general-disp|leader-election|rendezvous\n    help-by-scouts, p1tree, rooted-async and rooted-disp need a single-node placement\n    leader-election needs agents = nodes, placed dispersed (or explicit, one per node) or single\n  --scheduler synchronous|asynchronous|interleaved|starved:AGENT:PERIOD  (non-synchronous:\n              rooted-async only; interleaved splits each cycle's look and write; time is then\n              counted in epochs, and the CSV time_unit column says so)\n  --graph path|cycle|star|complete|tree[:branching]|grid[:columns]|random-connected:extra|random-bounded:max-degree|random-tree\n  --nodes N[,N...] --agents A[,A...] --seed S[,S...]\n  --ports canonical|random|adversarial\n  --placement single[:node]|uniform:K|clustered:n,n|dispersed|explicit:n,n\n  --labels L,L        agent labels (rendezvous: two distinct labels >= 1; default 1,2)
-  --round-limit R --workers W"
+        "ccm commands:\n  validate [options]  generate and validate one deterministic run\n  run [options]       execute one run and emit CSV\n  sweep [options]     execute independent runs and emit CSV\n  events [options]    trace one rooted-async run: every DFS step and probe, as CSV\n  transitions [options]  general-disp only: role transitions and merges of one run as CSV\n\noptions:\n  --algorithm drop-and-freeze|help-by-scouts|p1tree|rooted-async|rooted-disp|general-disp|leader-election|rendezvous|random-walk-disp\n    random-walk-disp is the randomized reference algorithm and the only one that runs under the\n    non-default assumption flags below\n    help-by-scouts, p1tree, rooted-async and rooted-disp need a single-node placement\n    leader-election needs agents = nodes, placed dispersed (or explicit, one per node) or single\n  --scheduler synchronous|asynchronous|interleaved|starved:AGENT:PERIOD  (non-synchronous:\n              rooted-async only; interleaved splits each cycle's look and write; time is then\n              counted in epochs, and the CSV time_unit column says so)\n  --graph path|cycle|star|complete|tree[:branching]|grid[:columns]|random-connected:extra|random-bounded:max-degree|random-tree|hypercube|bipartite[:left]|balanced-tree[:branching]\n    hypercube needs 2^d nodes; balanced-tree needs 1+b+..+b^h nodes\n  --nodes N[,N...] --agents A[,A...] --seed S[,S...]\n  --ports canonical|random|adversarial\n  --placement single[:node]|uniform:K|clustered:n,n|dispersed|explicit:n,n\n  --labels L,L        agent labels (rendezvous: two distinct labels >= 1; default 1,2)
+  --round-limit R --workers W\n  --dynamics static|1-interval|periodic:K   edge availability over time\n  --direction undirected|directed           directed graphs have separate out- and in-ports\n  --faults none|crash:F|weak-byzantine:F|strong-byzantine:F\n  --comm none|local|h-hop:H|global          how far agents see other agents\n  --whiteboard none|bits:B                  bounded per-node storage\n  --agent-ids unique|homonymous|anonymous   --node-ids anonymous|labelled\n  --allow-crowded     allow more agents than nodes (count:any)\n  --json              emit JSON, which also records the assumption axes and fault counts"
     );
 }

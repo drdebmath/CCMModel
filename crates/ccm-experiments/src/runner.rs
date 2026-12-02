@@ -1,7 +1,7 @@
-use crate::{generate_graph, place_agents, GraphSpec, PlacementSpec};
+use crate::{generate_graph_with_direction, place_agents, GraphSpec, PlacementSpec};
 use ccm_core::{
-    AgentId, AgentOutput, Algorithm, ComplexityMetrics, NodeId, PortAssignment, PortGraph,
-    SchedulerModel, Termination,
+    AgentId, AgentOutput, Algorithm, ComplexityMetrics, FaultReport, ModelAssumptions, NodeId,
+    PortAssignment, PortGraph, SchedulerModel, Termination,
 };
 use ccm_trace::NoTrace;
 use core::fmt;
@@ -20,6 +20,11 @@ pub struct RunRequest {
     /// Agent labels, for the algorithms whose agents carry one (rendezvous).
     /// Empty means the default, 1, 2, …; dispersion ignores labels.
     pub labels: Vec<u32>,
+    /// The assumption axes beyond placement and scheduler: dynamics,
+    /// direction, faults, communication, node memory, IDs and agent count.
+    /// Every axis defaults to the classic model; only `RandomWalkDisp` runs
+    /// under another value.
+    pub assumptions: ModelAssumptions,
 }
 
 impl RunRequest {
@@ -108,6 +113,13 @@ impl SimulationRunner for BuiltinRunner {
                 algorithm_label(request.algorithm)
             )));
         }
+        if request.algorithm != Algorithm::RandomWalkDisp && !request.assumptions.is_default() {
+            return Err(RunError::Message(format!(
+                "{} is written for the classic model; only random-walk-disp runs under non-default {}",
+                algorithm_label(request.algorithm),
+                request.assumptions.non_default_axes().join(", ")
+            )));
+        }
         check_placement(prepared)?;
         let limit = request
             .round_limit
@@ -179,6 +191,7 @@ impl SimulationRunner for BuiltinRunner {
                 (result.termination, metrics, None)
             }
             Algorithm::Rendezvous => return run_rendezvous(prepared),
+            Algorithm::RandomWalkDisp => return run_random_walk(prepared, limit),
             Algorithm::LeaderElection => run_leader_election(prepared, limit)?,
         };
         Ok(result_row(prepared, termination, metrics, outputs))
@@ -212,6 +225,9 @@ fn result_row(
         labels: Vec::new(),
         memory_bits_per_agent: None,
         outputs,
+        assumptions: request.assumptions,
+        fault_report: FaultReport::default(),
+        peak_whiteboard_bits: None,
     }
 }
 
@@ -220,6 +236,8 @@ fn request_round_limit(prepared: &PreparedRun) -> u64 {
     let request = &prepared.request;
     if request.algorithm == Algorithm::LeaderElection {
         leader_election_round_limit(prepared)
+    } else if request.algorithm == Algorithm::RandomWalkDisp {
+        ccm_algorithms::random_walk_disp::default_round_limit(prepared.graph.node_count())
     } else {
         default_round_limit(request.algorithm, request.agents)
     }
@@ -273,6 +291,30 @@ fn run_rendezvous(prepared: &PreparedRun) -> Result<RunResult, RunError> {
     })
 }
 
+/// Runs the randomized walk under the request's assumptions. Its row records
+/// the faults that occurred and the whiteboard bits the run used.
+fn run_random_walk(prepared: &PreparedRun, limit: u64) -> Result<RunResult, RunError> {
+    let request = &prepared.request;
+    let (result, metrics) = ccm_algorithms::random_walk_disp::simulate(
+        &prepared.graph,
+        &prepared.starts,
+        &request.assumptions,
+        request.seed,
+        limit,
+        ComplexityMetrics::default(),
+    )
+    .map_err(|error| RunError::Message(error.to_string()))?;
+    Ok(RunResult {
+        fault_report: result.faults,
+        peak_whiteboard_bits: request
+            .assumptions
+            .node_memory
+            .has_whiteboard()
+            .then_some(result.peak_whiteboard_bits),
+        ..result_row(prepared, result.termination, metrics, None)
+    })
+}
+
 /// The schedule a request asks for, seeded from the run's own seed so a run is
 /// reproducible from its CSV row.
 #[must_use]
@@ -319,6 +361,13 @@ pub struct RunResult {
     /// one; `None` for the dispersion algorithms, whose result is only where
     /// the agents stand. Not written to the CSV.
     pub outputs: Option<Vec<AgentOutput>>,
+    /// The assumption axes the run executed under. Not written to the CSV,
+    /// whose columns are fixed; the JSON output carries them.
+    pub assumptions: ModelAssumptions,
+    /// How many agents were faulty and what became of them.
+    pub fault_report: FaultReport,
+    /// The most whiteboard bits any node used, when the run had whiteboards.
+    pub peak_whiteboard_bits: Option<usize>,
 }
 
 impl RunResult {
@@ -342,6 +391,9 @@ impl RunResult {
             labels: prepared.request.labels.clone(),
             memory_bits_per_agent: None,
             outputs: None,
+            assumptions: prepared.request.assumptions,
+            fault_report: FaultReport::default(),
+            peak_whiteboard_bits: None,
         }
     }
 
@@ -372,7 +424,11 @@ pub fn prepare_run(request: RunRequest) -> Result<PreparedRun, RunError> {
             ccm_core::InvalidConfiguration::EmptyGraph,
         ));
     }
-    if request.agents > request.graph.nodes {
+    request
+        .assumptions
+        .validate(request.agents)
+        .map_err(RunError::InvalidConfiguration)?;
+    if request.agents > request.graph.nodes && !request.assumptions.allow_crowded {
         return Err(RunError::InvalidConfiguration(
             ccm_core::InvalidConfiguration::TooManyAgents {
                 agents: request.agents,
@@ -380,7 +436,12 @@ pub fn prepare_run(request: RunRequest) -> Result<PreparedRun, RunError> {
             },
         ));
     }
-    let graph = generate_graph(&request.graph, request.port_assignment, request.seed)?;
+    let graph = generate_graph_with_direction(
+        &request.graph,
+        request.port_assignment,
+        request.seed,
+        request.assumptions.direction,
+    )?;
     let starts = place_agents(
         graph.node_count(),
         request.agents,
@@ -552,6 +613,7 @@ pub fn algorithm_label(algorithm: Algorithm) -> &'static str {
         Algorithm::GeneralDisp => "general_disp",
         Algorithm::LeaderElection => "leader_election",
         Algorithm::Rendezvous => "rendezvous",
+        Algorithm::RandomWalkDisp => "random_walk_disp",
     }
 }
 
@@ -592,6 +654,7 @@ pub fn algorithm_kind(algorithm: Algorithm) -> &'static str {
         | Algorithm::GeneralDisp
         | Algorithm::LeaderElection
         | Algorithm::Rendezvous => "paper",
+        Algorithm::RandomWalkDisp => "reference",
     }
 }
 
@@ -630,6 +693,7 @@ mod tests {
             round_limit: Some(20),
             scheduler: SchedulerModel::Synchronous,
             labels: Vec::new(),
+            assumptions: ModelAssumptions::default(),
         }
     }
 

@@ -88,11 +88,26 @@ pub fn results_to_json(results: &[RunResult]) -> String {
             output.push(',');
         }
         output.push('{');
-        write_json_str_field(&mut output, "algorithm", algorithm_label(result.algorithm), true);
-        write_json_str_field(&mut output, "algorithm_version", result.algorithm_version, false);
+        write_json_str_field(
+            &mut output,
+            "algorithm",
+            algorithm_label(result.algorithm),
+            true,
+        );
+        write_json_str_field(
+            &mut output,
+            "algorithm_version",
+            result.algorithm_version,
+            false,
+        );
         write_json_str_field(&mut output, "git_commit", result.git_commit, false);
         write_json_str_field(&mut output, "graph_model", &result.graph_family, false);
-        write_json_str_field(&mut output, "port_assignment", result.port_assignment, false);
+        write_json_str_field(
+            &mut output,
+            "port_assignment",
+            result.port_assignment,
+            false,
+        );
         write_json_str_field(&mut output, "placement", &result.placement, false);
         write_json_num_field(&mut output, "nodes", result.nodes);
         write_json_num_field(&mut output, "edges", result.edges);
@@ -108,19 +123,46 @@ pub fn results_to_json(results: &[RunResult]) -> String {
         output.push(']');
         output.push_str(",\"completed\":");
         output.push_str(if result.completed() { "true" } else { "false" });
-        write_json_str_field(&mut output, "termination", termination_label(&result.termination), false);
+        write_json_str_field(
+            &mut output,
+            "termination",
+            termination_label(&result.termination),
+            false,
+        );
         write_json_num_field(&mut output, "rounds", result.metrics.rounds);
         write_json_num_field(&mut output, "macro_rounds", result.metrics.macro_rounds);
         write_json_num_field(&mut output, "probe_rounds", result.metrics.probe_rounds);
-        write_json_num_field(&mut output, "movement_rounds", result.metrics.movement_rounds);
+        write_json_num_field(
+            &mut output,
+            "movement_rounds",
+            result.metrics.movement_rounds,
+        );
         write_json_num_field(&mut output, "agent_moves", result.metrics.agent_moves);
-        write_json_num_field(&mut output, "edge_traversals", result.metrics.edge_traversals);
+        write_json_num_field(
+            &mut output,
+            "edge_traversals",
+            result.metrics.edge_traversals,
+        );
         write_json_num_field(&mut output, "port_probes", result.metrics.port_probes);
         write_json_num_field(&mut output, "settlements", result.metrics.settlements);
         write_json_num_field(&mut output, "backtracks", result.metrics.backtracks);
-        write_json_num_field(&mut output, "peak_logical_memory_words", result.metrics.peak_logical_memory_words);
-        write_json_str_field(&mut output, "algorithm_kind", algorithm_kind(result.algorithm), false);
-        write_json_str_field(&mut output, "scheduler", &scheduler_label(result.scheduler), false);
+        write_json_num_field(
+            &mut output,
+            "peak_logical_memory_words",
+            result.metrics.peak_logical_memory_words,
+        );
+        write_json_str_field(
+            &mut output,
+            "algorithm_kind",
+            algorithm_kind(result.algorithm),
+            false,
+        );
+        write_json_str_field(
+            &mut output,
+            "scheduler",
+            &scheduler_label(result.scheduler),
+            false,
+        );
         write_json_str_field(&mut output, "time_unit", time_unit(result.scheduler), false);
         output.push_str(",\"labels\":[");
         for (i, label) in result.labels.iter().enumerate() {
@@ -132,6 +174,44 @@ pub fn results_to_json(results: &[RunResult]) -> String {
         output.push(']');
         output.push_str(",\"memory_bits_per_agent\":");
         match result.memory_bits_per_agent {
+            Some(bits) => output.push_str(&bits.to_string()),
+            None => output.push_str("null"),
+        }
+        // The assumption axes and fault counts live in the JSON only: the CSV
+        // schema is frozen by the golden sweep.
+        let model = &result.assumptions;
+        write_json_str_field(&mut output, "dynamics", &model.dynamics.label(), false);
+        write_json_str_field(&mut output, "direction", model.direction.label(), false);
+        write_json_str_field(&mut output, "faults", &model.faults.label(), false);
+        write_json_str_field(
+            &mut output,
+            "communication",
+            &model.communication.label(),
+            false,
+        );
+        write_json_str_field(
+            &mut output,
+            "node_memory",
+            &model.node_memory.label(),
+            false,
+        );
+        write_json_str_field(&mut output, "agent_ids", model.agent_ids.label(), false);
+        write_json_str_field(&mut output, "node_ids", model.node_ids.label(), false);
+        output.push_str(",\"allow_crowded\":");
+        output.push_str(if model.allow_crowded { "true" } else { "false" });
+        write_json_num_field(
+            &mut output,
+            "faults_configured",
+            result.fault_report.configured,
+        );
+        write_json_num_field(&mut output, "faults_crashed", result.fault_report.crashed);
+        write_json_num_field(
+            &mut output,
+            "faults_byzantine",
+            result.fault_report.byzantine,
+        );
+        output.push_str(",\"peak_whiteboard_bits\":");
+        match result.peak_whiteboard_bits {
             Some(bits) => output.push_str(&bits.to_string()),
             None => output.push_str("null"),
         }
@@ -205,6 +285,9 @@ mod tests {
             outputs: None,
             labels: Vec::new(),
             memory_bits_per_agent: None,
+            assumptions: ccm_core::ModelAssumptions::default(),
+            fault_report: ccm_core::FaultReport::default(),
+            peak_whiteboard_bits: None,
         }
     }
 
@@ -262,6 +345,7 @@ mod tests {
             (Algorithm::GeneralDisp, "paper"),
             (Algorithm::LeaderElection, "paper"),
             (Algorithm::Rendezvous, "paper"),
+            (Algorithm::RandomWalkDisp, "reference"),
         ] {
             assert_eq!(
                 cell(&result(algorithm), "algorithm_kind"),
@@ -292,5 +376,73 @@ mod tests {
             assert_eq!(cell(&row, "scheduler"), label);
             assert_eq!(cell(&row, "time_unit"), unit);
         }
+    }
+
+    #[test]
+    fn json_records_every_assumption_axis_and_the_fault_counts() {
+        use ccm_core::{
+            AgentIdModel, CommunicationModel, EdgeDirection, EdgeDynamics, FaultModel, FaultReport,
+            ModelAssumptions, NodeIdModel, NodeMemoryModel,
+        };
+        let mut row = result(Algorithm::RandomWalkDisp);
+        let classic = results_to_json(std::slice::from_ref(&row));
+        for fragment in [
+            "\"dynamics\":\"static\"",
+            "\"direction\":\"undirected\"",
+            "\"faults\":\"none\"",
+            "\"communication\":\"local\"",
+            "\"node_memory\":\"none\"",
+            "\"agent_ids\":\"unique\"",
+            "\"node_ids\":\"anonymous\"",
+            "\"allow_crowded\":false",
+            "\"faults_configured\":0",
+            "\"peak_whiteboard_bits\":null",
+        ] {
+            assert!(classic.contains(fragment), "{fragment} in {classic}");
+        }
+        row.assumptions = ModelAssumptions {
+            dynamics: EdgeDynamics::Periodic { period: 3 },
+            direction: EdgeDirection::Directed,
+            faults: FaultModel::StrongByzantine { count: 2 },
+            communication: CommunicationModel::HHop(2),
+            node_memory: NodeMemoryModel::Whiteboard { max_bits: 4 },
+            agent_ids: AgentIdModel::Homonymous,
+            node_ids: NodeIdModel::Labelled,
+            allow_crowded: true,
+        };
+        row.fault_report = FaultReport {
+            configured: 2,
+            crashed: 0,
+            byzantine: 2,
+        };
+        row.peak_whiteboard_bits = Some(1);
+        let json = results_to_json(&[row]);
+        for fragment in [
+            "\"dynamics\":\"periodic:3\"",
+            "\"direction\":\"directed\"",
+            "\"faults\":\"strong-byzantine:2\"",
+            "\"communication\":\"h-hop:2\"",
+            "\"node_memory\":\"whiteboard:4\"",
+            "\"agent_ids\":\"homonymous\"",
+            "\"node_ids\":\"labelled\"",
+            "\"allow_crowded\":true",
+            "\"faults_configured\":2",
+            "\"faults_crashed\":0",
+            "\"faults_byzantine\":2",
+            "\"peak_whiteboard_bits\":1",
+        ] {
+            assert!(json.contains(fragment), "{fragment} in {json}");
+        }
+    }
+
+    /// The CSV schema does not change with the assumption axes.
+    #[test]
+    fn csv_ignores_the_assumption_axes() {
+        let mut row = result(Algorithm::RandomWalkDisp);
+        let before = results_to_csv(std::slice::from_ref(&row));
+        row.assumptions.allow_crowded = true;
+        row.fault_report.crashed = 3;
+        assert_eq!(before, results_to_csv(&[row]));
+        assert_eq!(CSV_HEADER.trim_end().split(',').count(), 40);
     }
 }

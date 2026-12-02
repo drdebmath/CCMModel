@@ -101,6 +101,7 @@ mod tests {
             round_limit: None,
             scheduler: ccm_core::SchedulerModel::Synchronous,
             labels: Vec::new(),
+            assumptions: ccm_core::ModelAssumptions::default(),
         }
     }
 

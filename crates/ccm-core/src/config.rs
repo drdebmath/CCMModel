@@ -1,4 +1,4 @@
-use crate::InvalidConfiguration;
+use crate::{InvalidConfiguration, ModelAssumptions};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Algorithm {
@@ -21,6 +21,12 @@ pub enum Algorithm {
     /// Rendezvous of two labelled agents in a tree, Dessmark et al. 2006.
     /// Not a dispersion: the run ends when the agents meet.
     Rendezvous,
+    /// A seeded random walk that settles each agent on the first unclaimed
+    /// node it finds. The reference randomized algorithm, written against
+    /// every assumption axis: dynamic and directed graphs, crash and
+    /// Byzantine faults, bounded communication, whiteboards, anonymous or
+    /// homonymous agents, labelled nodes, and more agents than nodes.
+    RandomWalkDisp,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -85,6 +91,7 @@ pub struct ExperimentConfig {
     pub agents: usize,
     pub seed: u64,
     pub round_limit: Option<u64>,
+    pub assumptions: ModelAssumptions,
 }
 
 impl ExperimentConfig {
@@ -97,7 +104,8 @@ impl ExperimentConfig {
         if self.nodes == 0 {
             return Err(InvalidConfiguration::EmptyGraph);
         }
-        if self.agents > self.nodes {
+        self.assumptions.validate(self.agents)?;
+        if self.agents > self.nodes && !self.assumptions.allow_crowded {
             return Err(InvalidConfiguration::TooManyAgents {
                 agents: self.agents,
                 nodes: self.nodes,
@@ -132,6 +140,7 @@ mod tests {
             agents: 3,
             seed: 42,
             round_limit: None,
+            assumptions: ModelAssumptions::default(),
         }
     }
 
@@ -143,5 +152,44 @@ mod tests {
             value.validate(),
             Err(InvalidConfiguration::TooManyAgents { .. })
         ));
+    }
+
+    #[test]
+    fn any_count_is_an_explicit_opt_in() {
+        let mut value = config();
+        value.agents = 9;
+        value.assumptions.allow_crowded = true;
+        assert_eq!(value.validate(), Ok(()));
+        value.assumptions.allow_crowded = false;
+        assert!(value.validate().is_err());
+    }
+
+    #[test]
+    fn invalid_axes_are_reported() {
+        use crate::{CommunicationModel, EdgeDynamics, FaultModel, NodeMemoryModel};
+        let mut value = config();
+        value.assumptions.dynamics = EdgeDynamics::Periodic { period: 1 };
+        assert_eq!(value.validate(), Err(InvalidConfiguration::InvalidDynamics));
+        value.assumptions = ModelAssumptions {
+            faults: FaultModel::Crash { count: 9 },
+            ..ModelAssumptions::default()
+        };
+        assert_eq!(value.validate(), Err(InvalidConfiguration::InvalidFaults));
+        value.assumptions = ModelAssumptions {
+            communication: CommunicationModel::HHop(0),
+            ..ModelAssumptions::default()
+        };
+        assert_eq!(
+            value.validate(),
+            Err(InvalidConfiguration::InvalidCommunication)
+        );
+        value.assumptions = ModelAssumptions {
+            node_memory: NodeMemoryModel::Whiteboard { max_bits: 0 },
+            ..ModelAssumptions::default()
+        };
+        assert_eq!(
+            value.validate(),
+            Err(InvalidConfiguration::InvalidNodeMemory)
+        );
     }
 }
