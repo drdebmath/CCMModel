@@ -290,7 +290,9 @@ await endOf("?algorithm=random_walk&family=complete&nodes=8&agents=6&whiteboard=
 const boardOff = await pixels("--surface-solid");
 await endOf("?algorithm=random_walk&family=complete&nodes=8&agents=6&whiteboard=bits&whiteboardBits=1");
 const boardOn = await pixels("--surface-solid");
-check("a whiteboard is a badge on its node, filled with the surface token", boardOn > boardOff + 150, `${boardOff} → ${boardOn} pixels`);
+// A badge is an 11 px square that partly covers its node, so each adds roughly 50-80 surface pixels; how many
+// nodes hold a record at the end depends on the walk, so require one badge's worth, not several.
+check("a whiteboard is a badge on its node, filled with the surface token", boardOn > boardOff + 50, `${boardOff} → ${boardOn} pixels`);
 await shot("6-whiteboard");
 await endOf("?algorithm=random_walk&family=complete&nodes=8&agents=6&faults=none");
 const byzOff = await pixels("--f-byzantine");
