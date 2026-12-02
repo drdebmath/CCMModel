@@ -1,0 +1,27 @@
+# CCMModel Feature, Assumption & Visual Plan
+
+*Centralized master plan: `/Users/debasish/Research/lean-hub/builds/simulator-master-plan.md` · Visual design plan (Fable): `/Users/debasish/Research/lean-hub/builds/simulator-visual-design-plan.md`.*
+
+## Current Status & Sync
+- **Local vs `origin/main`:** Local (`ba7673c`) is 1 ahead and 84 behind `origin/main` (`0755cf0`, which already includes `RootedDisp`, `GeneralDisp`, `RootedAsync`, `LeaderElection`, `Rendezvous`, shared `ccm-algorithms`). Reconcile `ba7673c` against `origin/main`, fast-forward/rebase, and rebuild `target/release/ccm` (prereq **P3**).
+- **Open PRs:** None.
+
+## Target Structure Alignment
+- Already follows the Rust workspace pattern (`ccm-core`, `ccm-algorithms`, `ccm-cli`, `ccm-wasm`, `ccm-web`, `ccm-experiments`).
+- Add JSON output mode (`--format json`) to `ccm-cli` alongside CSV for richer MCP inspection (traces, per-agent states, rule firing).
+- Vendor `web/kit/` from `LCMmodel` with `scripts/kit-check.mjs` + headless Chrome page checks in CI.
+
+## Missing Mobility Matters Assumptions (`mobile-agents-on-graphs`)
+Tracked as MCP `sim_tasks` (`simulator="ccm"`):
+1. **`topology:grid,hypercube,bipartite,tree`** — Add native `Grid`, `Hypercube`, `Bipartite`, and `BalancedTree` to `ccm-core::GraphModel` & CLI.
+2. **`dynamics:temporal,1-interval`** — Time-varying edge schedules (1-interval connected & general temporal graphs) in `ccm-core`.
+3. **`direction:directed`** — Directed port-labelled graph support (separate in-ports & out-ports).
+4. **`faults:crash,byzantine`** — Crash, weak-Byzantine, and strong-Byzantine agent faults in `ccm-core`.
+5. **`communication:none,h-hop,global` & `node-memory:whiteboard`** — Configurable communication range (`none`, `local`, `h-hop`, `global`) and bounded per-node whiteboards.
+6. **`ids:anonymous,homonymous`, `node-ids:labelled`, `count:any`** — Relax `agents <= nodes` for non-dispersion protocols, add anonymous/homonymous agent IDs and labelled nodes.
+7. **`algorithm:randomized`** — Seeded per-agent RNG hooks for randomized graph protocols.
+
+## Visual Plan (Fable Tasks C1–C7, aligned to LCMmodel)
+- **C1–C2:** Vendor `web/kit/{tokens.css,icons.js}`, adopt `system → light → dark` (`ccm-theme`), recolour unsettled agents to `--s-idle` (blue, not red), adopt LCM toolbar + `#timeline` + unified shortcuts.
+- **C3–C4:** Declarative `web/settings.js` via `settings-kit.js` grouped by Mobility Matters axes (with algorithm-locked fields); `#inspector` + per-turn 4-beat playback (`who / look / decide / move`).
+- **C5–C7:** Shareable links, `?embed`, `mm:*` messages, export menu (`PNG/JSON/CSV/link/embed`); headless Chrome page checks (`C6`); visual marks for new graph axes (whiteboard badges, F2F brackets, directed arrowheads, temporal dotted edges + presence strip, fault glyphs).

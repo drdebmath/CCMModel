@@ -12,7 +12,7 @@ mod runner;
 mod sweep;
 mod transitions;
 
-pub use csv::{results_to_csv, CSV_HEADER};
+pub use csv::{results_to_csv, results_to_json, CSV_HEADER};
 pub use graphs::{generate_graph, GraphFamily, GraphGenerationError, GraphSpec};
 pub use placements::{place_agents, PlacementError, PlacementSpec};
 pub use runner::{

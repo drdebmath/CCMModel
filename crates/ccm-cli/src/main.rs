@@ -1,8 +1,8 @@
 use ccm_core::{Algorithm, ComplexityMetrics, NodeId, PortAssignment, SchedulerModel};
 use ccm_experiments::{
-    execute_one, general_disp_transitions, prepare_run, results_to_csv, rooted_async_schedule,
-    run_sweep_parallel, transitions_to_csv, BuiltinRunner, GraphFamily, GraphSpec, PlacementSpec,
-    RunRequest, SweepSpec,
+    execute_one, general_disp_transitions, prepare_run, results_to_csv, results_to_json,
+    rooted_async_schedule, run_sweep_parallel, transitions_to_csv, BuiltinRunner, GraphFamily,
+    GraphSpec, PlacementSpec, RunRequest, SweepSpec,
 };
 use std::env;
 use std::fmt;
@@ -68,6 +68,7 @@ struct Options {
     workers: usize,
     scheduler: SchedulerModel,
     labels: Vec<u32>,
+    json: bool,
 }
 
 impl Options {
@@ -84,6 +85,7 @@ impl Options {
             workers: 1,
             scheduler: SchedulerModel::Synchronous,
             labels: Vec::new(),
+            json: false,
         };
         let mut index = 0;
         while index < values.len() {
@@ -107,6 +109,7 @@ impl Options {
                 "--workers" => options.workers = parse_value(value(&mut index)?)?,
                 "--scheduler" => options.scheduler = parse_scheduler(value(&mut index)?)?,
                 "--labels" => options.labels = parse_list(value(&mut index)?)?,
+                "--json" => options.json = true,
                 "--help" | "-h" => {
                     print_help();
                     return Err(CliError::Help);
@@ -151,7 +154,11 @@ fn run_plan(options: &Options) -> Result<(), CliError> {
     );
     let result = execute_one(&BuiltinRunner, request)
         .map_err(|error| CliError::Preparation(error.to_string()))?;
-    print!("{}", results_to_csv(&[result]));
+    if options.json {
+        print!("{}", results_to_json(&[result]));
+    } else {
+        print!("{}", results_to_csv(&[result]));
+    }
     Ok(())
 }
 
@@ -171,7 +178,11 @@ fn sweep_plan(options: &Options) -> Result<(), CliError> {
         .into_iter()
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| CliError::Preparation(error.to_string()))?;
-    print!("{}", results_to_csv(&rows));
+    if options.json {
+        print!("{}", results_to_json(&rows));
+    } else {
+        print!("{}", results_to_csv(&rows));
+    }
     Ok(())
 }
 

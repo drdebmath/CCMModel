@@ -78,6 +78,96 @@ pub fn results_to_csv(results: &[RunResult]) -> String {
     output
 }
 
+/// Serializes rows as a JSON array without external dependencies.
+#[must_use]
+pub fn results_to_json(results: &[RunResult]) -> String {
+    let mut output = String::with_capacity(results.len() * 512 + 2);
+    output.push('[');
+    for (index, result) in results.iter().enumerate() {
+        if index != 0 {
+            output.push(',');
+        }
+        output.push('{');
+        write_json_str_field(&mut output, "algorithm", algorithm_label(result.algorithm), true);
+        write_json_str_field(&mut output, "algorithm_version", result.algorithm_version, false);
+        write_json_str_field(&mut output, "git_commit", result.git_commit, false);
+        write_json_str_field(&mut output, "graph_model", &result.graph_family, false);
+        write_json_str_field(&mut output, "port_assignment", result.port_assignment, false);
+        write_json_str_field(&mut output, "placement", &result.placement, false);
+        write_json_num_field(&mut output, "nodes", result.nodes);
+        write_json_num_field(&mut output, "edges", result.edges);
+        write_json_num_field(&mut output, "agents", result.agents);
+        write_json_num_field(&mut output, "seed", result.seed);
+        output.push_str(",\"starts\":[");
+        for (i, node) in result.starts.iter().enumerate() {
+            if i != 0 {
+                output.push(',');
+            }
+            output.push_str(&node.0.to_string());
+        }
+        output.push(']');
+        output.push_str(",\"completed\":");
+        output.push_str(if result.completed() { "true" } else { "false" });
+        write_json_str_field(&mut output, "termination", termination_label(&result.termination), false);
+        write_json_num_field(&mut output, "rounds", result.metrics.rounds);
+        write_json_num_field(&mut output, "macro_rounds", result.metrics.macro_rounds);
+        write_json_num_field(&mut output, "probe_rounds", result.metrics.probe_rounds);
+        write_json_num_field(&mut output, "movement_rounds", result.metrics.movement_rounds);
+        write_json_num_field(&mut output, "agent_moves", result.metrics.agent_moves);
+        write_json_num_field(&mut output, "edge_traversals", result.metrics.edge_traversals);
+        write_json_num_field(&mut output, "port_probes", result.metrics.port_probes);
+        write_json_num_field(&mut output, "settlements", result.metrics.settlements);
+        write_json_num_field(&mut output, "backtracks", result.metrics.backtracks);
+        write_json_num_field(&mut output, "peak_logical_memory_words", result.metrics.peak_logical_memory_words);
+        write_json_str_field(&mut output, "algorithm_kind", algorithm_kind(result.algorithm), false);
+        write_json_str_field(&mut output, "scheduler", &scheduler_label(result.scheduler), false);
+        write_json_str_field(&mut output, "time_unit", time_unit(result.scheduler), false);
+        output.push_str(",\"labels\":[");
+        for (i, label) in result.labels.iter().enumerate() {
+            if i != 0 {
+                output.push(',');
+            }
+            output.push_str(&label.to_string());
+        }
+        output.push(']');
+        output.push_str(",\"memory_bits_per_agent\":");
+        match result.memory_bits_per_agent {
+            Some(bits) => output.push_str(&bits.to_string()),
+            None => output.push_str("null"),
+        }
+        output.push('}');
+    }
+    output.push_str("]\n");
+    output
+}
+
+fn write_json_str_field(output: &mut String, key: &str, value: &str, first: bool) {
+    if !first {
+        output.push(',');
+    }
+    output.push('"');
+    output.push_str(key);
+    output.push_str("\":\"");
+    for ch in value.chars() {
+        match ch {
+            '"' => output.push_str("\\\""),
+            '\\' => output.push_str("\\\\"),
+            '\n' => output.push_str("\\n"),
+            '\r' => output.push_str("\\r"),
+            '\t' => output.push_str("\\t"),
+            c => output.push(c),
+        }
+    }
+    output.push('"');
+}
+
+fn write_json_num_field<T: std::fmt::Display>(output: &mut String, key: &str, value: T) {
+    output.push_str(",\"");
+    output.push_str(key);
+    output.push_str("\":");
+    output.push_str(&value.to_string());
+}
+
 fn write_csv_value(output: &mut String, value: &str) {
     if value
         .chars()
