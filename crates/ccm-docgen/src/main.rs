@@ -162,7 +162,7 @@ fn main() {
             r#"<section class="chart-panel" id="panel-{id}" data-chart="{id}" hidden>
 <div class="chart-head"><p class="eyebrow">Chart {} of {} · <code>{}</code></p><h1>{}</h1><div class="blurb">{}</div></div>
 <div class="stage-wrap"><div class="stage">{}</div>
-<div class="stage-tools"><button class="primary tour-start" type="button">▶ Guided tour</button><span class="stage-hint">Click a box for details · drag to move · Ctrl + scroll to zoom</span><button class="icon-button" type="button" data-zoom="out" aria-label="Zoom out">−</button><output class="zoom-level">100%</output><button class="icon-button" type="button" data-zoom="in" aria-label="Zoom in">+</button><button class="secondary" type="button" data-zoom="fit">Fit</button></div></div>
+<div class="stage-tools"><button class="primary tour-start" type="button"><span data-icon="play" data-size="14"></span> Guided tour</button><span class="stage-hint">Click a box for details · drag to move · Ctrl + scroll to zoom</span><button class="icon-button" type="button" data-zoom="out" aria-label="Zoom out">−</button><output class="zoom-level">100%</output><button class="icon-button" type="button" data-zoom="in" aria-label="Zoom in">+</button><button class="secondary" type="button" data-zoom="fit">Fit</button></div></div>
 <details class="notes" open><summary>Notes</summary><ul>{notes}</ul></details>
 </section>
 "#,

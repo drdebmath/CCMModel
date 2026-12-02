@@ -1,0 +1,14 @@
+{
+  "name": "mobility-matters-kit",
+  "version": "1.0.0",
+  "source": "LCMmodel web/kit",
+  "files": {
+    "README.md": "3b51dc32d11446c5a0e4d50cd6fe544b931900003e3553f8e3658ec040fdd2f3",
+    "chrome.css": "ceb6e3bec5148cb3f76b6a56c5f0f30eaa8bc2dd174fe2fae060dd60f588c02f",
+    "icons.js": "a24eaee96b1bceac8b733939a8bc381bfdf61c69a947d05e25fc1661bc5a0156",
+    "link-kit.js": "a528b96621537596952245c3172911e24fe559332d1fc61f5a8bed4ab3575fcb",
+    "settings-kit.js": "1456af61060b2257c43b1c7de37d0bde34932bba412e6288390e4389c973f6c7",
+    "shell.js": "731c43868d03ca87f9d57ab18643a66791a3c4d291658e2b10791cd9e98f17c8",
+    "tokens.css": "f814d383f10a1f5f17a82e197e5bbe822c93a5cdc96a6dfee9459738526593b2"
+  }
+}

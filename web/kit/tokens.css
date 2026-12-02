@@ -1,0 +1,205 @@
+/* Mobility Matters shared visual kit: design tokens.
+ * No external fonts or frameworks. Three theme blocks: light (:root), system dark
+ * (@media prefers-color-scheme: dark, unless the page forces light) and forced dark
+ * ([data-theme="dark"]); the two dark blocks must stay identical (scripts/tokens-check.mjs).
+ *
+ * Surface tokens style the chrome (kit/chrome.css). Semantic tokens are what a picture means:
+ *   --s-*  activity state     --f-*  fault            --e-*  graph edge      --n-*  node
+ *   --m-*  marks and overlays --x-*  matter (lattice) --light-n  lights, node colours, channels
+ *   --c-*  canvas drawing aids
+ * Renderers read them with getComputedStyle (kit/shell.js `readTokens`) and never hold a colour of
+ * their own. One accent (blue) for every simulator; only the logo glyph differs. */
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces and chrome */
+  --canvas: #f5f6f8;
+  --bounds: rgba(20, 24, 33, 0.16);
+  --surface: rgba(255, 255, 255, 0.9);
+  --surface-solid: #ffffff;
+  --surface-2: #f1f2f5;
+  --border: rgba(20, 24, 33, 0.1);
+  --border-strong: rgba(20, 24, 33, 0.18);
+  --text: #171a21;
+  --text-2: #555c69;
+  --text-3: #8a909b;
+  --accent: #2f5bea;
+  --accent-text: #ffffff;
+  --accent-weak: rgba(47, 91, 234, 0.1);
+  --danger: #c62828;
+  --warn-weak: rgba(217, 119, 6, 0.12);
+  --warn-text: #92400e;
+  --shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 6px 20px rgba(16, 24, 40, 0.08);
+  /* Shades laid over a surface: an inset edge, a raised control, a sheet's shadow, the veil behind a dialog,
+     and a light wash on a coloured tile. The same in both themes. */
+  --shade-soft: rgba(0, 0, 0, .15);
+  --shade: rgba(0, 0, 0, .18);
+  --shade-strong: rgba(0, 0, 0, .25);
+  --scrim: rgba(10, 12, 16, 0.28);
+  --gloss: rgba(255, 255, 255, 0.2);
+  --switch-knob: #ffffff;
+  --radius: 12px;
+  --radius-sm: 8px;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Semantic state fills */
+  --s-idle: #007aff;
+  --s-moving: #34c759;
+  --s-held: #ff9500;
+  --s-done: #a0a0a0;
+
+  /* Semantic fault fills */
+  --f-crash: #555555;
+  --f-byzantine: #e0115f;
+  --f-omission: #00bcd4;
+  --f-delay: #9c27b0;
+
+  /* Semantic graph edge tokens */
+  --e-neutral: #a3a9b4;
+  --e-safe: #1f9d55;
+  --e-danger: var(--danger);
+  --e-suspect: #d97706;
+  --e-active: var(--accent);
+
+  /* Semantic node tokens */
+  --n-hole: #0b0d12;
+  --n-home: #0f9e82;
+  --n-pebble: #f4b63e;
+
+  /* Semantic overlays and markers */
+  --m-multiplicity: #ff7828;
+  --m-measure: #c026d3;
+  --m-view: rgba(90, 100, 170, 0.38);
+  --m-view-disc: rgba(100, 110, 200, 0.22);
+  --m-view-decide: rgba(110, 120, 190, 0.55);
+  --m-view-limit: rgba(235, 120, 40, 0.8);
+  --m-allowed: rgba(40, 160, 110, 0.8);
+  --m-allowed-fill: rgba(40, 160, 110, 0.06);
+  --m-circle: rgba(255, 150, 0, 0.55);
+  --m-circle-dim: rgba(255, 150, 0, 0.16);
+  --m-circle-strong: rgba(255, 150, 0, 0.95);
+  --m-pattern-line: #b8860b;
+  --m-pattern-reached: #ffd400;
+  --m-pattern-omitted: #ec4899;
+  --m-adversary: #e11d48;
+  --m-task-red: #ef4444;
+  --m-task-blue: #2563eb;
+  --m-halo: #10b981;
+  --m-compass-ring: rgba(148, 163, 184, 0.35);
+  --m-compass-tick: rgba(148, 163, 184, 0.8);
+  --m-compass-wedge: rgba(239, 68, 68, 0.13);
+  --m-compass-needle: rgba(239, 68, 68, 0.95);
+  --m-compass-needle-dim: rgba(220, 60, 60, 0.85);
+  --m-viewport: rgba(255, 150, 0, 0.95);
+  --m-viewport-fill: rgba(255, 150, 0, 0.14);
+  --m-ghost: rgba(120, 130, 150, 0.55);
+
+  /* Canvas drawing: the 1 px outline on every disc, and the grid as an RGB triple
+   * (a renderer writes rgba(<triple>, alpha) for its line weights) */
+  --c-outline: rgba(0, 0, 0, 0.7);
+  --c-grid: 70, 80, 120;
+
+  /* Programmable matter / 3D lattice tokens (SILBOT) */
+  --x-structure: #e2e8f0;
+  --x-wall: #94a3b8;
+  --x-rim: #b4a4c4;
+  --x-cut: #8a7a9e;
+  --x-cavity: #8b5cf6;
+  --x-solid: #64748b;
+
+  /* Luminous-robot lights, node colours, particle channels */
+  --light-1: #3b82f6;
+  --light-2: #ef4444;
+  --light-3: #22c55e;
+  --light-4: #eab308;
+  --light-5: #a855f7;
+  --light-6: #06b6d4;
+  --light-7: #f97316;
+  --light-8: #ec4899;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    /* Surfaces and chrome */
+    --canvas: #0e1014;
+    --bounds: rgba(230, 234, 242, 0.14);
+    --surface: rgba(25, 28, 35, 0.88);
+    --surface-solid: #191c23;
+    --surface-2: #22262e;
+    --border: rgba(230, 234, 242, 0.09);
+    --border-strong: rgba(230, 234, 242, 0.18);
+    --text: #e9ebef;
+    --text-2: #a6acb8;
+    --text-3: #6f7683;
+    --accent: #7090ff;
+    --accent-text: #0e1014;
+    --accent-weak: rgba(112, 144, 255, 0.16);
+    --danger: #ff6b6b;
+    --warn-weak: rgba(251, 191, 36, 0.14);
+    --warn-text: #fbbf24;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.35);
+
+    /* Semantic overrides where light fills fall below 3:1 on dark canvas */
+    --f-crash: #8b919c;
+    --f-byzantine: #ff4d8d;
+    --f-delay: #c264d6;
+    --e-neutral: #5c6370;
+    --e-safe: #4ade80;
+    --e-suspect: #fbbf24;
+    --n-home: #39d3b4;
+    --m-pattern-line: #eab308;
+    --m-adversary: #ff4d8d;
+    --m-task-blue: #60a5fa;
+    --c-outline: rgba(0, 0, 0, 0.55);
+    --c-grid: 170, 180, 210;
+    --x-structure: #2a303b;
+    --x-wall: #5b6577;
+    --x-cavity: #a78bfa;
+    --x-solid: #94a3b8;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Surfaces and chrome */
+  --canvas: #0e1014;
+  --bounds: rgba(230, 234, 242, 0.14);
+  --surface: rgba(25, 28, 35, 0.88);
+  --surface-solid: #191c23;
+  --surface-2: #22262e;
+  --border: rgba(230, 234, 242, 0.09);
+  --border-strong: rgba(230, 234, 242, 0.18);
+  --text: #e9ebef;
+  --text-2: #a6acb8;
+  --text-3: #6f7683;
+  --accent: #7090ff;
+  --accent-text: #0e1014;
+  --accent-weak: rgba(112, 144, 255, 0.16);
+  --danger: #ff6b6b;
+  --warn-weak: rgba(251, 191, 36, 0.14);
+  --warn-text: #fbbf24;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.35);
+
+  /* Semantic overrides where light fills fall below 3:1 on dark canvas */
+  --f-crash: #8b919c;
+  --f-byzantine: #ff4d8d;
+  --f-delay: #c264d6;
+  --e-neutral: #5c6370;
+  --e-safe: #4ade80;
+  --e-suspect: #fbbf24;
+  --n-home: #39d3b4;
+  --m-pattern-line: #eab308;
+  --m-adversary: #ff4d8d;
+  --m-task-blue: #60a5fa;
+  --c-outline: rgba(0, 0, 0, 0.55);
+  --c-grid: 170, 180, 210;
+  --x-structure: #2a303b;
+  --x-wall: #5b6577;
+  --x-cavity: #a78bfa;
+  --x-solid: #94a3b8;
+}

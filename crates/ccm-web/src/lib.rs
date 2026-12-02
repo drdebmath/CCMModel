@@ -8,12 +8,13 @@ mod dashboard;
 mod docs;
 mod general;
 mod rendezvous_view;
+mod scene;
 
 use rendezvous_view::RendezvousData;
 
 use js_sys::{Array, Int32Array, Object, Reflect, Uint32Array, Uint8Array};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::{closure::Closure, prelude::wasm_bindgen, JsCast, JsValue};
 use web_sys::{
@@ -25,7 +26,6 @@ use web_sys::{
 /// Shown when the engine and this page come from different deployments.
 const STALE_PAGE: &str = "This site was updated after the page was opened, so playback would be incomplete. Reload the page (Ctrl+F5) and run again.";
 
-const COLORS: [&str; 3] = ["#39d3b4", "#ff7183", "#f6b44f"];
 const MAX_IMPORT_EDGES: usize = 200_000;
 const MAX_IMPORT_FRAMES: usize = 1_000_002;
 const MAX_PORT_LABEL_EDGES: usize = 180;
@@ -94,10 +94,69 @@ pub struct Config {
     /// exports from before rendezvous existed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<u32>,
+    /// The assumption axes beyond the classic model (`random_walk` only).
+    /// Defaulted so older exports import as the classic model.
+    #[serde(default, skip_serializing_if = "ModelConfig::is_classic")]
+    pub model: ModelConfig,
 }
 
 const fn default_groups() -> usize {
     3
+}
+
+/// The Mobility Matters assumption axes of a run, as the page names them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ModelConfig {
+    /// `static`, `1-interval` or `periodic`.
+    pub dynamics: String,
+    pub period: u32,
+    /// `undirected` or `directed`.
+    pub direction: String,
+    /// `none`, `crash`, `weak-byzantine` or `strong-byzantine`.
+    pub faults: String,
+    #[serde(rename = "faultCount")]
+    pub fault_count: u32,
+    /// `none`, `local`, `h-hop` or `global`.
+    pub comm: String,
+    pub hops: u32,
+    /// Whiteboard bits per node; 0 for none.
+    pub whiteboard: u32,
+    /// `unique`, `homonymous` or `anonymous`.
+    #[serde(rename = "agentIds")]
+    pub agent_ids: String,
+    /// `anonymous` or `labelled`.
+    #[serde(rename = "nodeIds")]
+    pub node_ids: String,
+    /// More agents than nodes allowed.
+    pub crowded: bool,
+}
+
+impl Default for ModelConfig {
+    fn default() -> Self {
+        Self {
+            dynamics: "static".into(),
+            period: 3,
+            direction: "undirected".into(),
+            faults: "none".into(),
+            fault_count: 1,
+            comm: "local".into(),
+            hops: 2,
+            whiteboard: 0,
+            agent_ids: "unique".into(),
+            node_ids: "anonymous".into(),
+            crowded: false,
+        }
+    }
+}
+
+impl ModelConfig {
+    fn is_classic(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn directed(&self) -> bool {
+        self.direction == "directed"
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -133,6 +192,18 @@ pub struct Frame {
     /// until the agents decide, in the last round.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leaders: Vec<i32>,
+    /// `random_walk`: each agent's role, `0` honest, `1` crashed, `2`
+    /// Byzantine. Empty means every agent is honest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<u8>,
+    /// `random_walk` with whiteboards: per node, `0` nothing written, `1` a
+    /// claim by a settled agent, `2` a claim bit nobody settled for (forged).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boards: Vec<u8>,
+    /// `random_walk` with changing edges: per drawn edge, bit 0 the edge's
+    /// first arc is present, bit 1 its reverse arc. Empty means all present.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub present: Vec<u8>,
 }
 
 /// One probe the head concluded: the port, the rule that decided it, and the
@@ -183,6 +254,12 @@ pub struct ResultData {
     /// the memory per agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rendezvous: Option<RendezvousData>,
+    /// `random_walk`: the ID each agent shows to the others, `-1` for none.
+    #[serde(default, rename = "visibleIds", skip_serializing_if = "Vec::is_empty")]
+    pub visible_ids: Vec<i32>,
+    /// `random_walk`: the frames the engine reported, which replace a trace.
+    #[serde(skip)]
+    pub walk_frames: Vec<Frame>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -213,6 +290,8 @@ struct ExportResult<'a> {
     render_truncated: bool,
     #[serde(skip_serializing_if = "<[i32]>::is_empty")]
     outputs: &'a [i32],
+    #[serde(rename = "visibleIds", skip_serializing_if = "<[i32]>::is_empty")]
+    visible_ids: &'a [i32],
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -254,6 +333,121 @@ struct AppState {
     layout_size: (f64, f64),
     /// The seed of the schedule comparison in flight, if one is.
     compare_seed: Option<u32>,
+    /// The agent or node the inspector shows.
+    selected: Option<Selection>,
+    /// The beat of the turn being played, in per-turn speed: `0` who acts,
+    /// `1` look, `2` decide, `3` move. `None` outside that mode.
+    beat: Option<u8>,
+    /// Plays as soon as the run in flight arrives.
+    autoplay: bool,
+}
+
+/// What the inspector shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Selection {
+    Agent(usize),
+    Node(usize),
+}
+
+thread_local! {
+    /// The running page, for the functions the page's own script calls.
+    static APP: RefCell<Option<Rc<RefCell<AppState>>>> = const { RefCell::new(None) };
+    /// The design tokens as the page computes them; cleared on a theme change.
+    static THEME: RefCell<Option<Rc<Theme>>> = const { RefCell::new(None) };
+}
+
+/// The design tokens (`web/kit/tokens.css`) the canvas draws with.
+#[derive(Clone, Debug)]
+struct Theme {
+    canvas: String,
+    surface: String,
+    border: String,
+    border_strong: String,
+    text: String,
+    text_2: String,
+    text_3: String,
+    accent: String,
+    accent_weak: String,
+    outline: String,
+    idle: String,
+    moving: String,
+    held: String,
+    done: String,
+    crash: String,
+    byzantine: String,
+    edge: String,
+    safe: String,
+    home: String,
+    multiplicity: String,
+    lights: Vec<String>,
+}
+
+impl Theme {
+    fn read(document: &Document) -> Self {
+        let styles = document
+            .document_element()
+            .and_then(|root| web_sys::window()?.get_computed_style(&root).ok().flatten());
+        let get = |name: &str| -> String {
+            styles
+                .as_ref()
+                .and_then(|s| s.get_property_value(name).ok())
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "gray".to_owned())
+        };
+        Self {
+            canvas: get("--canvas"),
+            surface: get("--surface-solid"),
+            border: get("--border-strong"),
+            border_strong: get("--e-neutral"),
+            text: get("--text"),
+            text_2: get("--text-2"),
+            text_3: get("--text-3"),
+            accent: get("--accent"),
+            accent_weak: get("--accent-weak"),
+            outline: get("--c-outline"),
+            idle: get("--s-idle"),
+            moving: get("--s-moving"),
+            held: get("--s-held"),
+            done: get("--s-done"),
+            crash: get("--f-crash"),
+            byzantine: get("--f-byzantine"),
+            edge: get("--e-neutral"),
+            safe: get("--e-safe"),
+            home: get("--n-home"),
+            multiplicity: get("--m-multiplicity"),
+            lights: (1..=8).map(|n| get(&format!("--light-{n}"))).collect(),
+        }
+    }
+
+    /// The fill of an agent in `status` (`0` settled, `1` unsettled, `2`
+    /// waiting, scouting or helping).
+    fn status_fill(&self, status: u8) -> &str {
+        match status {
+            0 => &self.done,
+            2 => &self.held,
+            _ => &self.idle,
+        }
+    }
+
+    /// The colour of group `leader`: the lights, which also tell apart the
+    /// groups of a run.
+    fn group(&self, leader: u32) -> &str {
+        &self.lights[leader as usize % self.lights.len()]
+    }
+}
+
+/// The tokens in force now.
+fn theme(document: &Document) -> Rc<Theme> {
+    THEME.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(theme) = cache.as_ref() {
+            return Rc::clone(theme);
+        }
+        let read = Rc::new(Theme::read(document));
+        *cache = Some(Rc::clone(&read));
+        read
+    })
 }
 
 /// Agents gliding from where they were in frame `from` to the current frame.
@@ -340,12 +534,58 @@ fn element<T: JsCast>(document: &Document, id: &str) -> T {
         .unwrap_or_else(|_| panic!("UI element #{id} has wrong type"))
 }
 
+thread_local! {
+    /// The simulator page's settings, as the page's schema panel last sent
+    /// them (`on_setting`). A page without that panel (the dashboard) has
+    /// none, and the helpers below read its form controls instead.
+    static SETTINGS: RefCell<BTreeMap<String, String>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// The setting `key`, when the page's panel has sent it.
+fn setting(key: &str) -> Option<String> {
+    SETTINGS.with(|settings| settings.borrow().get(key).cloned())
+}
+
+/// Calls `window.ccmHooks[name](...args)` when the page registered it. The
+/// page, not this crate, owns the panels, so what the crate learns that the
+/// page should show goes out through these hooks.
+fn call_hook(name: &str, args: &[JsValue]) {
+    let hooks = Reflect::get(&js_sys::global(), &"ccmHooks".into()).unwrap_or(JsValue::UNDEFINED);
+    if !hooks.is_object() {
+        return;
+    }
+    let Ok(function) = Reflect::get(&hooks, &name.into()) else {
+        return;
+    };
+    if let Some(function) = function.dyn_ref::<js_sys::Function>() {
+        let array = Array::new();
+        for arg in args {
+            array.push(arg);
+        }
+        let _ = function.apply(&hooks, &array);
+    }
+}
+
+/// Changes a setting from this side (a clamped number, a placement an
+/// algorithm requires) and tells the page's panel to show it.
+fn put_setting(key: &str, text: &str) {
+    SETTINGS.with(|settings| {
+        settings
+            .borrow_mut()
+            .insert(key.to_owned(), text.to_owned())
+    });
+    call_hook(
+        "setting",
+        &[JsValue::from_str(key), JsValue::from_str(text)],
+    );
+}
+
 fn value(document: &Document, id: &str) -> String {
-    element::<HtmlInputElement>(document, id).value()
+    setting(id).unwrap_or_else(|| element::<HtmlInputElement>(document, id).value())
 }
 
 fn select_value(document: &Document, id: &str) -> String {
-    element::<HtmlSelectElement>(document, id).value()
+    setting(id).unwrap_or_else(|| element::<HtmlSelectElement>(document, id).value())
 }
 
 fn set_text(document: &Document, id: &str, text: &str) {
@@ -362,14 +602,26 @@ fn say(document: &Document, message: &str, kind: &str) {
 }
 
 fn number(document: &Document, id: &str, fallback: usize, min: usize, max: usize) -> usize {
-    let input = element::<HtmlInputElement>(document, id);
-    let parsed = input.value().parse::<u64>().ok();
+    let parsed = value(document, id).trim().parse::<u64>().ok();
     let valid = parsed.is_some_and(|v| v >= min as u64 && v <= max as u64);
-    if !valid {
-        input.set_value(&fallback.to_string());
-        fallback
-    } else {
+    if valid {
         parsed.unwrap_or(fallback as u64) as usize
+    } else {
+        set_value(document, id, &fallback.to_string());
+        fallback
+    }
+}
+
+/// Writes a control of the dashboard's form, or a setting of the simulator's.
+fn set_value(document: &Document, id: &str, text: &str) {
+    if setting(id).is_some() {
+        put_setting(id, text);
+    } else if let Some(element) = document.get_element_by_id(id) {
+        if let Ok(input) = element.clone().dyn_into::<HtmlInputElement>() {
+            input.set_value(text);
+        } else if let Ok(select) = element.dyn_into::<HtmlSelectElement>() {
+            select.set_value(text);
+        }
     }
 }
 
@@ -495,6 +747,26 @@ pub fn make_graph_full(
             add((i - 1) / branching, i);
         }
     }
+    // As the native generators: the hypercube joins nodes whose numbers differ
+    // in one bit (the node count must be a power of two, checked by the run);
+    // the complete bipartite graph has the first half of the nodes on one side.
+    if family == "hypercube" && n.is_power_of_two() {
+        for i in 0..n {
+            for bit in 0..n.trailing_zeros() {
+                let j = i ^ (1 << bit);
+                if i < j {
+                    add(i, j);
+                }
+            }
+        }
+    }
+    if family == "bipartite" {
+        for i in 0..n / 2 {
+            for j in n / 2..n {
+                add(i, j);
+            }
+        }
+    }
     let columns = grid_columns.max(1).min(n.max(1));
     if family == "grid" {
         for i in 0..n {
@@ -552,40 +824,22 @@ fn random_tree_edges(n: usize, seed: u32) -> Vec<(usize, usize)> {
     edges
 }
 
-/// Display name for an algorithm selector value.
-/// Applies the theme the viewer last chose. Shared by both pages so a toggle on
-/// one is honoured by the other.
-fn restore_theme(document: &Document) {
-    if let Ok(Some(storage)) = web_sys::window().expect("window").local_storage() {
-        if let Ok(Some(theme)) = storage.get_item("ccm-theme") {
-            if let Some(root) = document.document_element() {
-                let _ = root.set_attribute("data-theme", &theme);
-            }
-        }
-    }
-}
+/// The page's own script (`web/page.js`) applies the stored theme before
+/// first paint, so there is nothing to restore here.
+fn restore_theme(_document: &Document) {}
 
-/// Wires the theme button, calling `after` once the attribute has flipped so a
-/// canvas can repaint against the new tokens.
-fn hook_theme_toggle<F: FnMut() + 'static>(document: &Document, mut after: F) {
-    let owned = document.clone();
+/// Calls `after` whenever the page's script has changed the theme
+/// (`ccm-theme` on the window), so a canvas can repaint against the new
+/// tokens.
+fn hook_theme_toggle<F: FnMut() + 'static>(_document: &Document, mut after: F) {
     let closure = Closure::<dyn FnMut()>::new(move || {
-        let Some(root) = owned.document_element() else {
-            return;
-        };
-        let dark = root
-            .get_attribute("data-theme")
-            .unwrap_or_else(|| "dark".into())
-            == "dark";
-        let theme = if dark { "light" } else { "dark" };
-        let _ = root.set_attribute("data-theme", theme);
-        if let Ok(Some(storage)) = web_sys::window().expect("window").local_storage() {
-            let _ = storage.set_item("ccm-theme", theme);
-        }
+        THEME.with(|cache| *cache.borrow_mut() = None);
         after();
     });
-    let _ = element::<HtmlElement>(document, "themeToggle")
-        .add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
+    if let Some(window) = web_sys::window() {
+        let _ =
+            window.add_event_listener_with_callback("ccm-theme", closure.as_ref().unchecked_ref());
+    }
     closure.forget();
 }
 
@@ -599,6 +853,7 @@ fn algorithm_label(value: &str) -> &'static str {
         "rooted_async_random" => "RootedAsync (asynchronous)",
         "leader_election" => "Leader election",
         "rendezvous" => "Rendezvous",
+        "random_walk" => "Random walk dispersion",
         _ => "Drop and Freeze",
     }
 }
@@ -753,6 +1008,7 @@ fn time_unit(algorithm: &str) -> &'static str {
 
 fn read_config(document: &Document) -> Config {
     let algorithm = effective_algorithm(document);
+    let algorithm_name = algorithm.clone();
     let rendezvous = algorithm == "rendezvous";
     let node_count = number(document, "nodes", 26, 1, 10_000);
     // Bounded like the node count, not by it: more agents than nodes is kept
@@ -763,7 +1019,7 @@ fn read_config(document: &Document) -> Config {
     } else {
         number(document, "agents", 5.min(node_count), 1, 10_000)
     };
-    element::<HtmlInputElement>(document, "agents").set_value(&agent_count.to_string());
+    set_value(document, "agents", &agent_count.to_string());
     // An invalid Labels box is reported by `prepare`, which reparses it.
     let labels = if rendezvous {
         rendezvous_view::parse_labels(&value(document, "labels")).unwrap_or_else(|_| vec![1, 2])
@@ -785,7 +1041,49 @@ fn read_config(document: &Document) -> Config {
         sample_every: number(document, "sampleEvery", 4, 1, 1_000_000),
         groups: number(document, "groups", 3, 1, agent_count),
         labels,
+        model: read_model(document, &algorithm_name),
     }
+}
+
+/// The assumption axes the panel holds. Only `random_walk` honours them: for
+/// any other algorithm the classic model is read, whatever the panel holds.
+fn read_model(document: &Document, algorithm: &str) -> ModelConfig {
+    if algorithm != "random_walk" {
+        return ModelConfig::default();
+    }
+    let word = |key: &str, fallback: &str| {
+        setting(key)
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| fallback.to_owned())
+    };
+    let count = |key: &str, fallback: u32, max: u32| {
+        setting(key)
+            .and_then(|text| text.trim().parse::<u32>().ok())
+            .map_or(fallback, |value| value.min(max))
+    };
+    let _ = document;
+    ModelConfig {
+        dynamics: word("dynamics", "static"),
+        period: count("period", 3, 1000).max(2),
+        direction: word("direction", "undirected"),
+        faults: word("faults", "none"),
+        fault_count: count("faultCount", 1, 10_000),
+        comm: word("comm", "local"),
+        hops: count("hops", 2, 1000).max(1),
+        whiteboard: if word("whiteboard", "none") == "none" {
+            0
+        } else {
+            count("whiteboardBits", 1, 64).max(1)
+        },
+        agent_ids: word("agentIds", "unique"),
+        node_ids: word("nodeIds", "anonymous"),
+        crowded: checked_setting("crowded"),
+    }
+}
+
+/// A boolean setting of the panel; false when the panel has not sent it.
+fn checked_setting(key: &str) -> bool {
+    setting(key).is_some_and(|text| text == "true")
 }
 
 fn initial_frame(starts: &[u32]) -> Frame {
@@ -1435,6 +1733,9 @@ fn read_trace(bytes: &[u8], starts: &[u32], result: &ResultData) -> (Vec<Frame>,
                     minimums: std::mem::take(&mut current.minimums),
                     meetings: std::mem::take(&mut pending_meetings),
                     leaders: std::mem::take(&mut current.leaders),
+                    roles: Vec::new(),
+                    boards: Vec::new(),
+                    present: Vec::new(),
                 };
                 frames.push(current.clone());
             }
@@ -1455,7 +1756,10 @@ fn read_trace(bytes: &[u8], starts: &[u32], result: &ResultData) -> (Vec<Frame>,
 }
 
 fn checked(document: &Document, id: &str) -> bool {
-    element::<HtmlInputElement>(document, id).checked()
+    match setting(id) {
+        Some(text) => text == "true",
+        None => element::<HtmlInputElement>(document, id).checked(),
+    }
 }
 
 fn set_disabled(element: &HtmlElement, disabled: bool) {
@@ -1467,40 +1771,110 @@ fn set_disabled(element: &HtmlElement, disabled: bool) {
 }
 
 fn set_busy(state: &Rc<RefCell<AppState>>, busy: bool) {
-    let mut app = state.borrow_mut();
-    app.busy = busy;
-    set_disabled(&element::<HtmlElement>(&app.document, "run"), busy);
-    set_disabled(&element::<HtmlElement>(&app.document, "compare"), busy);
-    set_disabled(
-        &element::<HtmlElement>(&app.document, "comparePreset"),
-        busy,
-    );
-    set_disabled(&element::<HtmlElement>(&app.document, "cancel"), !busy);
-    set_disabled(&element::<HtmlElement>(&app.document, "import"), busy);
+    {
+        let mut app = state.borrow_mut();
+        app.busy = busy;
+        for id in ["reset", "compare", "comparePreset", "import"] {
+            if let Some(button) = app.document.get_element_by_id(id) {
+                if let Ok(button) = button.dyn_into::<HtmlElement>() {
+                    set_disabled(&button, busy);
+                }
+            }
+        }
+        set_disabled(&element::<HtmlElement>(&app.document, "cancel"), !busy);
+    }
+    emit_state(state);
+}
+
+/// The word for one unit of time of the loaded run.
+fn unit_word(app: &AppState) -> &'static str {
+    match app.config.as_ref().map(|config| config.algorithm.as_str()) {
+        Some("rooted_async_random") => "Epoch",
+        _ => "Round",
+    }
+}
+
+/// What the look beat says an agent sees, for the model's communication axis.
+fn look_sentence(model: &ModelConfig) -> String {
+    match model.comm.as_str() {
+        "none" => "Agents see nobody; the whiteboard is all they have.".to_owned(),
+        "h-hop" => format!(
+            "Agents see every agent within {} hop{}.",
+            model.hops,
+            if model.hops == 1 { "" } else { "s" }
+        ),
+        "global" => "Agents see every agent.".to_owned(),
+        _ => "Agents see only who stands on their own node.".to_owned(),
+    }
+}
+
+/// The agents acting in the turn on screen, as a short phrase.
+fn who_phrase(actors: &[(usize, u32, u32)]) -> String {
+    match actors {
+        [] => "nobody acts".to_owned(),
+        [(agent, _, _)] => format!("agent {agent}"),
+        [a, b] => format!("agents {}, {}", a.0, b.0),
+        [a, b, c] => format!("agents {}, {}, {}", a.0, b.0, c.0),
+        many => format!("{} agents", many.len()),
+    }
 }
 
 fn update_frame_label(app: &AppState) {
+    let last = app.frames.last().map_or(0, |frame| frame.step);
+    let step = app.frames.get(app.frame).map_or(0, |frame| frame.step);
+    let unit = unit_word(app);
     set_text(
         &app.document,
         "frameLabel",
-        &format!(
-            "Frame {} / {}",
-            app.frame,
-            app.frames.len().saturating_sub(1)
-        ),
+        &format!("{unit} {step} / {last} \u{b7} frame {}", app.frame),
     );
+    let model = app
+        .config
+        .as_ref()
+        .map(|config| config.model.clone())
+        .unwrap_or_default();
+    let actors = acting(&app.frames, app.frame);
+    let (head, beat_line) = match app.beat {
+        None => (format!("{unit} {step}"), String::new()),
+        Some(0) => (
+            format!("{unit} {step} \u{b7} 1 Who: {}", who_phrase(&actors)),
+            "Each acting agent is ringed.".to_owned(),
+        ),
+        Some(1) => (
+            format!("{unit} {step} \u{b7} 2 Look: {}", who_phrase(&actors)),
+            look_sentence(&model),
+        ),
+        Some(2) => (
+            format!("{unit} {step} \u{b7} 3 Decide: {}", who_phrase(&actors)),
+            "The dashed line is where each will go, and the port it takes.".to_owned(),
+        ),
+        Some(_) => (
+            format!("{unit} {step} \u{b7} 4 Move"),
+            "Agents move along their edges.".to_owned(),
+        ),
+    };
+    set_text(&app.document, "turnHead", &head);
     set_text(
         &app.document,
         "phaseLabel",
         app.notes.get(app.frame).map_or("", String::as_str),
     );
-    set_text(
-        &app.document,
-        "probeInfo",
-        &app.frames
-            .get(app.frame)
-            .map_or_else(String::new, frame_caption),
-    );
+    let mut info = app
+        .frames
+        .get(app.frame)
+        .map_or_else(String::new, frame_caption);
+    if !beat_line.is_empty() {
+        if !info.is_empty() {
+            info.push_str(" \u{b7} ");
+        }
+        info.push_str(&beat_line);
+    }
+    set_text(&app.document, "probeInfo", &info);
+    if let Some(caption) = app.document.get_element_by_id("turn_caption") {
+        let _ = caption
+            .class_list()
+            .toggle_with_force("hidden", app.frames.len() <= 1 && app.beat.is_none());
+    }
     update_rendezvous_panel(app);
 }
 
@@ -1631,8 +2005,7 @@ fn preview(state: &Rc<RefCell<AppState>>) {
         let nodes = graph.node_count;
         app.starts.retain(|node| (*node as usize) < nodes);
         let starts = app.starts.clone();
-        element::<HtmlInputElement>(&document, "agents")
-            .set_value(&starts.len().max(1).to_string());
+        set_value(&document, "agents", &starts.len().max(1).to_string());
         app.frames = vec![initial_frame(&starts)];
         app.frame = 0;
         app.notes = vec![format!(
@@ -1645,6 +2018,7 @@ fn preview(state: &Rc<RefCell<AppState>>) {
         app.groups = None;
         app.layout.clear();
         app.layout_size = (0.0, 0.0);
+        app.selected = None;
         let _ = element::<Element>(&document, "emptyState")
             .class_list()
             .add_1("hidden");
@@ -1693,30 +2067,22 @@ fn place_click(state: &Rc<RefCell<AppState>>, event: &MouseEvent) {
 /// A GeneralDisp preset: the graph and starts of a tested fixture, then a run.
 fn general_preset(state: &Rc<RefCell<AppState>>, family: &str, nodes: usize, starts: &[u32]) {
     let document = state.borrow().document.clone();
-    element::<HtmlSelectElement>(&document, "algorithm").set_value("general");
-    element::<HtmlSelectElement>(&document, "family").set_value(family);
-    element::<HtmlSelectElement>(&document, "placement").set_value("click");
-    element::<HtmlSelectElement>(&document, "traceMode").set_value("full");
-    element::<HtmlInputElement>(&document, "nodes").set_value(&nodes.to_string());
-    for id in ["gridColumnsWrap", "treeBranchingWrap", "sampleEveryWrap"] {
-        let _ = element::<Element>(&document, id)
-            .class_list()
-            .add_1("hidden");
-    }
-    let _ = element::<Element>(&document, "traceLimitWrap")
-        .class_list()
-        .remove_1("hidden");
+    set_value(&document, "algorithm", "general");
+    set_value(&document, "family", family);
+    set_value(&document, "placement", "click");
+    set_value(&document, "traceMode", "full");
+    set_value(&document, "nodes", &nodes.to_string());
     sync_groups_input(&document);
     state.borrow_mut().starts = starts.to_vec();
     run(state);
 }
 
 fn set_timeline(app: &AppState) {
-    let timeline = element::<HtmlInputElement>(&app.document, "timeline");
+    let timeline = element::<HtmlInputElement>(&app.document, "scrub");
     timeline.set_max(&app.frames.len().saturating_sub(1).to_string());
     timeline.set_value(&app.frame.to_string());
     timeline.set_disabled(app.frames.len() <= 1);
-    for id in ["prev", "play", "next"] {
+    for id in ["step_back", "step_event", "step_time"] {
         set_disabled(
             &element::<HtmlElement>(&app.document, id),
             app.frames.len() <= 1,
@@ -1732,11 +2098,13 @@ fn set_frame(state: &Rc<RefCell<AppState>>, index: isize) {
     }
     app.frame = index.clamp(0, app.frames.len() as isize - 1) as usize;
     app.glide = None;
-    let timeline = element::<HtmlInputElement>(&app.document, "timeline");
+    let timeline = element::<HtmlInputElement>(&app.document, "scrub");
     timeline.set_value(&app.frame.to_string());
     update_frame_label(&app);
     drop(app);
     render(state);
+    emit_state(state);
+    emit_selection(state);
 }
 
 /// Whether any agent stands somewhere else in `frame` than in `before`.
@@ -1792,14 +2160,62 @@ fn group_change(app: &AppState, j: usize) -> bool {
     }
 }
 
+/// How the speed setting plays: the time between frames, and the length of a
+/// turn when it is played as four beats (`turn:<ms>`).
+struct Pace {
+    interval: f64,
+    turn: Option<f64>,
+}
+
+/// The speed menu's value: `1`, `5`, `10`, `20`, `100` times, `max`, or
+/// `turn:250`, `turn:1000`, `turn:3000` milliseconds a turn. 1x is one frame
+/// in two seconds.
+fn pace(document: &Document) -> Pace {
+    let text = setting("speed").unwrap_or_else(|| "10".to_owned());
+    if let Some(turn) = text
+        .strip_prefix("turn:")
+        .and_then(|ms| ms.parse::<f64>().ok())
+        .filter(|ms| *ms >= 40.0)
+    {
+        return Pace {
+            interval: turn / 4.0,
+            turn: Some(turn),
+        };
+    }
+    let _ = document;
+    let interval = if text == "max" {
+        16.0
+    } else {
+        2000.0 / text.parse::<f64>().unwrap_or(10.0).max(0.1)
+    };
+    Pace {
+        interval: interval.max(4.0),
+        turn: None,
+    }
+}
+
 /// Moves to the next frame, gliding the agents that moved instead of
-/// jumping them, over `min(260, speed × 0.8)` ms.
+/// jumping them, over `min(260, interval × 0.8)` ms. `coarse` moves to the
+/// first frame of the next round instead.
 fn step_forward(state: &Rc<RefCell<AppState>>) {
+    step_forward_by(state, false);
+}
+
+fn step_forward_by(state: &Rc<RefCell<AppState>>, coarse: bool) {
     let (from, to) = {
         let app = state.borrow();
         let skip = checked(&app.document, "skipStill");
         let marked = |j| group_change(&app, j);
-        (app.frame, next_frame(&app.frames, app.frame, skip, &marked))
+        let mut to = next_frame(&app.frames, app.frame, skip, &marked);
+        if coarse {
+            let step = app.frames.get(app.frame).map_or(0, |frame| frame.step);
+            while app.frames.get(to).is_some_and(|frame| frame.step <= step)
+                && to + 1 < app.frames.len()
+            {
+                to += 1;
+            }
+        }
+        (app.frame, to)
     };
     set_frame(state, to as isize);
     let started = {
@@ -1811,9 +2227,7 @@ fn step_forward(state: &Rc<RefCell<AppState>>) {
         if app.frame == from || large || !checked(&app.document, "showAgents") {
             return;
         }
-        let speed = value(&app.document, "speed")
-            .parse::<f64>()
-            .unwrap_or(240.0);
+        let speed = pace(&app.document).interval;
         let started = js_sys::Date::now();
         app.glide = Some(Glide {
             from,
@@ -1823,6 +2237,22 @@ fn step_forward(state: &Rc<RefCell<AppState>>) {
         started
     };
     animate(state, started);
+}
+
+/// One step back, as the scrubber's back button does, skipping still frames
+/// as playback does.
+fn step_back(state: &Rc<RefCell<AppState>>) {
+    let prev = {
+        let app = state.borrow();
+        let marked = |j| group_change(&app, j);
+        prev_frame(
+            &app.frames,
+            app.frame,
+            checked(&app.document, "skipStill"),
+            &marked,
+        )
+    };
+    set_frame(state, prev as isize);
 }
 
 /// Redraws on every animation frame until the glide that began at `started`
@@ -2339,25 +2769,46 @@ fn draw_port_chip(
     let _ = context.fill_text(&chip.label, chip.x, chip.y + 0.5);
 }
 
-fn theme_colors(document: &Document) -> (String, String, String) {
-    let window = web_sys::window().expect("window");
-    let root = document.document_element().expect("root");
-    let styles = window.get_computed_style(&root).ok().flatten();
-    let border = styles
-        .as_ref()
-        .and_then(|s| s.get_property_value("--border").ok())
-        .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| "#52617a".into());
-    let fill = styles
-        .as_ref()
-        .and_then(|s| s.get_property_value("--panel-2").ok())
-        .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| "#1d2940".into());
-    let text = styles
-        .and_then(|s| s.get_property_value("--text").ok())
-        .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| "#e8eef9".into());
-    (border, fill, text)
+/// Agents standing on one node beyond this many are drawn as one disc with a
+/// count badge.
+const MAX_FANNED: usize = 6;
+
+/// The next frame's difference from the one on screen: the agents that act in
+/// this turn, with the node each is heading for.
+fn acting(frames: &[Frame], index: usize) -> Vec<(usize, u32, u32)> {
+    let (Some(now), Some(next)) = (frames.get(index), frames.get(index + 1)) else {
+        return Vec::new();
+    };
+    (0..now.positions.len())
+        .filter_map(|agent| {
+            let from = *now.positions.get(agent)?;
+            let to = *next.positions.get(agent)?;
+            let changed = from != to
+                || now.statuses.get(agent) != next.statuses.get(agent)
+                || now.transit.get(agent) != next.transit.get(agent);
+            changed.then_some((agent, from, to))
+        })
+        .collect()
+}
+
+/// The port of `from` that leads to `to`, as the page labels ports.
+fn port_to(graph: &Graph, from: u32, to: u32, one_way: bool) -> Option<usize> {
+    let mut neighbours: Vec<usize> = graph
+        .edges
+        .chunks_exact(2)
+        .filter_map(|edge| {
+            let (a, b) = (edge[0], edge[1]);
+            if a == from {
+                Some(b as usize)
+            } else if b == from && !one_way {
+                Some(a as usize)
+            } else {
+                None
+            }
+        })
+        .collect();
+    neighbours.sort_unstable();
+    neighbours.iter().position(|&n| n == to as usize)
 }
 
 fn render(state: &Rc<RefCell<AppState>>) {
@@ -2387,7 +2838,13 @@ fn render(state: &Rc<RefCell<AppState>>) {
     } else {
         layout_for(graph, width, height)
     };
-    let (border, empty_fill, text_color) = theme_colors(&app.document);
+    let tokens = theme(&app.document);
+    let (border, empty_fill) = (tokens.border.clone(), tokens.surface.clone());
+    let model = app
+        .config
+        .as_ref()
+        .map(|config| config.model.clone())
+        .unwrap_or_default();
     let show_edges = checked(&app.document, "showEdges");
     let ports_requested = checked(&app.document, "showPorts");
     let ports_legible = port_labels_are_legible(graph);
@@ -2398,7 +2855,7 @@ fn render(state: &Rc<RefCell<AppState>>) {
         if show_edges && ports_requested && !ports_legible {
             "Port badges hidden at this density; hover a node for its full port table"
         } else {
-            "Hover a node for details"
+            "Hover a node for details · click to inspect"
         },
     );
     let show_agents = checked(&app.document, "showAgents");
@@ -2419,31 +2876,40 @@ fn render(state: &Rc<RefCell<AppState>>) {
         .groups
         .as_ref()
         .map(|groups| groups.at(frame.step, frame.positions.len()));
+    // An agent's fill: a fault first, then its role (GeneralDisp), then its
+    // state. Fills are the shared state and fault tokens, so a colour means
+    // the same here as in every other simulator.
     let agent_color = |agent: usize| -> String {
+        match frame.roles.get(agent) {
+            Some(1) => return tokens.crash.clone(),
+            Some(2) => return tokens.byzantine.clone(),
+            _ => {}
+        }
         match shown.as_ref().and_then(|roles| roles.get(agent)) {
-            Some(&(role, _, _)) => general::ROLE_COLORS[role as usize % 6].to_owned(),
-            None => COLORS[frame.statuses.get(agent).copied().unwrap_or(0) as usize % 3].to_owned(),
+            Some(&(role, _, _)) => general::role_fill(role, &tokens).to_owned(),
+            None => tokens
+                .status_fill(frame.statuses.get(agent).copied().unwrap_or(1))
+                .to_owned(),
         }
     };
+    let previous = app
+        .frame
+        .checked_sub(1)
+        .and_then(|index| app.frames.get(index));
+    let crossed = if app.glide.is_some() || app.beat.is_some() {
+        BTreeSet::new()
+    } else {
+        scene::crossed_edges(previous, frame)
+    };
     if show_edges {
-        context.set_stroke_style_str(&border);
-        context.set_line_width(if graph.node_count > 800 { 0.55 } else { 1.0 });
-        context.begin_path();
-        for edge in graph.edges.chunks_exact(2) {
-            if let (Some(a), Some(b)) = (points.get(edge[0] as usize), points.get(edge[1] as usize))
-            {
-                context.move_to(a.0, a.1);
-                context.line_to(b.0, b.1);
-            }
-        }
-        context.stroke();
+        scene::draw_edges(&context, graph, &points, frame, &crossed, &model, &tokens);
     }
     let election = app
         .config
         .as_ref()
         .is_some_and(|config| config.algorithm == "leader_election");
     if election {
-        draw_meetings(&context, frame, &points);
+        draw_meetings(&context, frame, &points, &tokens);
     }
     if show_ports {
         let counts: Vec<usize> = by_node.iter().map(Vec::len).collect();
@@ -2462,7 +2928,7 @@ fn render(state: &Rc<RefCell<AppState>>) {
         let (chips, dropped) =
             resolve_port_overlaps(port_chips(graph, &points, radius, &counts, &measure));
         for chip in &chips {
-            draw_port_chip(&context, chip, &text_color, &empty_fill, &border);
+            draw_port_chip(&context, chip, &tokens.text_2, &empty_fill, &border);
         }
         if dropped > 0 {
             set_text(
@@ -2496,10 +2962,51 @@ fn render(state: &Rc<RefCell<AppState>>) {
         Some((start, t)) => occupancy_during_glide(start, &by_node, *t),
         None => occupancy_during_glide(&by_node, &by_node, 1.0),
     };
+    // Nodes agents started from keep a faint ring for the whole run.
+    if let Some(first) = app.frames.first().filter(|_| graph.node_count <= 500) {
+        let mut seen = BTreeSet::new();
+        for &node in &first.positions {
+            if seen.insert(node) {
+                if let Some(point) = points.get(node as usize) {
+                    scene::draw_start_ring(&context, *point, radius, &tokens);
+                }
+            }
+        }
+    }
+    let beat = app.beat;
+    let actors = if beat.is_some() {
+        acting(&app.frames, app.frame)
+    } else {
+        Vec::new()
+    };
+    let selected_node = match app.selected {
+        Some(Selection::Node(node)) => Some(node),
+        Some(Selection::Agent(agent)) => frame.positions.get(agent).map(|&n| n as usize),
+        None => None,
+    };
+    // Communication, drawn for the look beat and for the selection.
+    if matches!(model.comm.as_str(), "h-hop") && (beat == Some(1) || selected_node.is_some()) {
+        let sources: Vec<usize> = if beat == Some(1) {
+            actors.iter().map(|&(_, from, _)| from as usize).collect()
+        } else {
+            selected_node.into_iter().collect()
+        };
+        for source in sources.into_iter().take(8) {
+            scene::draw_halo(
+                &context,
+                graph,
+                &points,
+                source,
+                model.hops as usize,
+                radius,
+                &tokens,
+            );
+        }
+    }
     for (point, &(weight, holder)) in points.iter().zip(&presence) {
         context.set_fill_style_str(&empty_fill);
-        context.set_stroke_style_str(&border);
-        context.set_line_width(1.0);
+        context.set_stroke_style_str(&tokens.border_strong);
+        context.set_line_width(2.0);
         context.begin_path();
         let _ = context.arc(point.0, point.1, radius, 0.0, std::f64::consts::TAU);
         context.fill();
@@ -2508,8 +3015,18 @@ fn render(state: &Rc<RefCell<AppState>>) {
             continue;
         };
         context.set_global_alpha(weight);
-        context.set_fill_style_str("#314875");
-        context.set_stroke_style_str(&agent_color(agent));
+        context.set_fill_style_str(&tokens.accent_weak);
+        // A node whose agent has settled gets the safe ring; otherwise the
+        // ring is the colour of the agent standing there.
+        let settled = frame.statuses.get(agent) == Some(&0)
+            && frame.roles.get(agent).copied().unwrap_or(0) == 0
+            && shown.is_none();
+        let ring = if settled {
+            tokens.safe.clone()
+        } else {
+            agent_color(agent)
+        };
+        context.set_stroke_style_str(&ring);
         context.set_line_width(2.0);
         context.begin_path();
         let _ = context.arc(point.0, point.1, radius + 1.0, 0.0, std::f64::consts::TAU);
@@ -2517,13 +3034,67 @@ fn render(state: &Rc<RefCell<AppState>>) {
         context.stroke();
         context.set_global_alpha(1.0);
     }
+    // Labelled nodes show their number; anonymous nodes show none.
+    if model.node_ids == "labelled" && graph.node_count <= 200 {
+        context.set_font(PORT_FONT);
+        context.set_text_align("center");
+        context.set_text_baseline("middle");
+        context.set_fill_style_str(&tokens.text_3);
+        for (node, point) in points.iter().enumerate() {
+            let _ = context.fill_text(&node.to_string(), point.0, point.1 + radius + 9.0);
+        }
+    }
+    // Whiteboards.
+    if !frame.boards.is_empty() {
+        let before = previous.map(|f| &f.boards);
+        let few = graph.node_count <= 150;
+        for (node, point) in points.iter().enumerate() {
+            let state = frame.boards.get(node).copied().unwrap_or(0);
+            if state == 0 && !few {
+                continue;
+            }
+            let was = before
+                .and_then(|boards| boards.get(node))
+                .copied()
+                .unwrap_or(0);
+            scene::draw_whiteboard(
+                &context,
+                *point,
+                radius,
+                state,
+                state != 0 && was == 0 && app.glide.is_some(),
+                &tokens,
+            );
+        }
+    }
     if !draw_individuals {
-        draw_rooted_async_overlay(&context, frame, &points, radius, &moving, &app.document);
+        draw_rooted_async_overlay(
+            &context,
+            frame,
+            &points,
+            radius,
+            &moving,
+            &app.document,
+            &tokens,
+        );
         return;
     }
     let agent_count = frame.positions.len();
     let target = ring_positions(&by_node, &points, radius, agent_count);
     let glide = glide.map(|(start, t)| (ring_positions(&start, &points, radius, agent_count), t));
+    let agent_radius = (2.0_f64).max(radius * 0.58);
+    let ids: &[i32] = app
+        .result
+        .as_ref()
+        .map_or(&[][..], |result| result.visible_ids.as_slice());
+    let mut at = vec![None; agent_count];
+    for (node, bucket) in by_node.iter().enumerate() {
+        if bucket.len() > MAX_FANNED {
+            if let Some(point) = points.get(node) {
+                scene::draw_count_badge(&context, *point, radius, bucket.len(), &tokens);
+            }
+        }
+    }
     for (agent, to) in target.iter().enumerate() {
         let Some(to) = to else {
             continue;
@@ -2535,43 +3106,164 @@ fn render(state: &Rc<RefCell<AppState>>) {
             },
             None => *to,
         };
-        context.set_fill_style_str(&agent_color(agent));
+        at[agent] = Some((x, y));
+        let crowded = by_node.iter().any(|bucket| {
+            bucket.len() > MAX_FANNED && bucket.first() != Some(&agent) && bucket.contains(&agent)
+        });
+        if crowded {
+            continue;
+        }
+        // An agent that is moving in this glide is the moving colour.
+        let gliding = glide.as_ref().is_some_and(|(start, t)| {
+            *t < 1.0
+                && start
+                    .get(agent)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|from| from != *to)
+        });
+        let fill = if gliding && frame.roles.get(agent).copied().unwrap_or(0) == 0 {
+            tokens.moving.clone()
+        } else {
+            agent_color(agent)
+        };
+        context.set_fill_style_str(&fill);
         context.begin_path();
-        let _ = context.arc(
-            x,
-            y,
-            (2.0_f64).max(radius * 0.58),
-            0.0,
-            std::f64::consts::TAU,
-        );
+        let _ = context.arc(x, y, agent_radius, 0.0, std::f64::consts::TAU);
         context.fill();
-        if let Some(&(_, _, leader)) = shown.as_ref().and_then(|roles| roles.get(agent)) {
-            context.set_stroke_style_str(&general::group_color(leader));
-            context.set_line_width(1.5);
+        if graph.node_count <= 300 {
+            context.set_stroke_style_str(&tokens.outline);
+            context.set_line_width(1.0);
             context.stroke();
         }
+        match frame.roles.get(agent) {
+            Some(1) => scene::draw_cross(&context, (x, y), agent_radius, &tokens),
+            Some(2) => scene::draw_double_outline(&context, (x, y), agent_radius, &tokens),
+            _ => {}
+        }
+        if let Some(&(role, _, leader)) = shown.as_ref().and_then(|roles| roles.get(agent)) {
+            context.set_stroke_style_str(tokens.group(leader));
+            context.set_line_width(1.8);
+            // A zombie is drawn dashed: it is following, not deciding.
+            let _ = context.set_line_dash(&if role >= 4 {
+                Array::of2(&2.0.into(), &2.0.into()).into()
+            } else {
+                Array::new().into()
+            });
+            context.begin_path();
+            let _ = context.arc(x, y, agent_radius + 1.5, 0.0, std::f64::consts::TAU);
+            context.stroke();
+            let _ = context.set_line_dash(&Array::new());
+        }
+        if let Some(&id) = ids.get(agent).filter(|&&id| id >= 0) {
+            if agent_count <= 40 {
+                context.set_font(PORT_FONT);
+                context.set_text_align("center");
+                context.set_text_baseline("middle");
+                scene::draw_label(
+                    &context,
+                    &id.to_string(),
+                    (x, y - agent_radius - 6.0),
+                    &tokens.text_2,
+                    &tokens,
+                );
+            }
+        }
+    }
+    // Face-to-face communication: the agents on one node, joined, in the look beat.
+    if beat == Some(1) && model.comm == "local" {
+        for bucket in &by_node {
+            let members: Vec<(f64, f64)> = bucket.iter().filter_map(|&a| at[a]).collect();
+            scene::draw_bracket(&context, &members, &tokens);
+        }
+    }
+    // The four beats of a turn: who acts, look, decide, move.
+    if let Some(step) = beat {
+        let one_way = model.directed() && scene::oriented(&graph.family);
+        for &(agent, from, to) in &actors {
+            let Some(here) = at[agent] else {
+                continue;
+            };
+            match step {
+                0 => scene::draw_actor(&context, here, agent_radius, &tokens),
+                1 => scene::draw_actor(&context, here, agent_radius, &tokens),
+                2 => {
+                    if let (true, Some(target)) = (from != to, points.get(to as usize)) {
+                        scene::draw_intent(
+                            &context,
+                            here,
+                            *target,
+                            port_to(graph, from, to, one_way),
+                            &tokens,
+                        );
+                    }
+                    scene::draw_actor(&context, here, agent_radius, &tokens);
+                }
+                _ => {}
+            }
+        }
+    }
+    // The selection.
+    match app.selected {
+        Some(Selection::Agent(agent)) => {
+            if let Some(here) = at.get(agent).copied().flatten() {
+                let node = frame.positions.get(agent).map_or(0, |&n| n as usize);
+                let neighbours: Vec<(f64, f64)> = sorted_neighbors(graph)
+                    .get(node)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|&n| points.get(n).copied())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                scene::draw_selection(&context, here, agent_radius + 4.0, &neighbours, &tokens);
+            }
+        }
+        Some(Selection::Node(node)) => {
+            if let Some(here) = points.get(node) {
+                let neighbours: Vec<(f64, f64)> = sorted_neighbors(graph)
+                    .get(node)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|&n| points.get(n).copied())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                scene::draw_selection(&context, *here, radius + 5.0, &neighbours, &tokens);
+            }
+        }
+        None => {}
     }
     if election {
-        draw_election_labels(&context, frame, &points, radius, &text_color);
+        draw_election_labels(&context, frame, &points, radius, &tokens);
     }
-    draw_rooted_async_overlay(&context, frame, &points, radius, &moving, &app.document);
+    draw_rooted_async_overlay(
+        &context,
+        frame,
+        &points,
+        radius,
+        &moving,
+        &app.document,
+        &tokens,
+    );
 }
 
-/// The colour of an edge that carried a message, as on the problem page.
-const MEETING_COLOR: &str = "#3987e5";
-/// The ring around the elected leader's home.
-const LEADER_COLOR: &str = "#f6b44f";
 /// Above this many nodes the per-node labels would overlap, so only the
 /// leader's are drawn; hover for the rest.
 const MAX_ELECTION_LABELS: usize = 60;
 
 /// Leader election: each visit that met the agent at home, drawn as a thick
 /// edge from the visitor's home to the node it visited.
-fn draw_meetings(context: &CanvasRenderingContext2d, frame: &Frame, points: &[(f64, f64)]) {
+fn draw_meetings(
+    context: &CanvasRenderingContext2d,
+    frame: &Frame,
+    points: &[(f64, f64)],
+    tokens: &Theme,
+) {
     if frame.meetings.is_empty() {
         return;
     }
-    context.set_stroke_style_str(MEETING_COLOR);
+    context.set_stroke_style_str(&tokens.accent);
     context.set_line_width(3.5);
     context.begin_path();
     for &(visitor, host) in &frame.meetings {
@@ -2599,8 +3291,9 @@ fn draw_election_labels(
     frame: &Frame,
     points: &[(f64, f64)],
     radius: f64,
-    text_color: &str,
+    tokens: &Theme,
 ) {
+    let text_color = tokens.text.as_str();
     let leader = frame
         .leaders
         .first()
@@ -2610,7 +3303,7 @@ fn draw_election_labels(
         .and_then(|&home| usize::try_from(home).ok())
         .and_then(|home| points.get(home))
     {
-        context.set_stroke_style_str(LEADER_COLOR);
+        context.set_stroke_style_str(&tokens.held);
         context.set_line_width(4.0);
         context.begin_path();
         let _ = context.arc(point.0, point.1, radius + 7.0, 0.0, std::f64::consts::TAU);
@@ -2632,7 +3325,11 @@ fn draw_election_labels(
         // An occupied node is filled dark; an agent away visiting leaves its
         // home empty, drawn in the page's own colours.
         let at_home = frame.positions.get(agent).map(|&node| node as i32) == Some(home);
-        context.set_fill_style_str(if at_home { "#ffffff" } else { text_color });
+        context.set_fill_style_str(if at_home {
+            &tokens.text
+        } else {
+            &tokens.text_3
+        });
         let _ = context.fill_text(&(min + 1).to_string(), point.0, point.1);
         let label = if leader == Some(agent) {
             format!("ID {} \u{2605} leader", agent + 1)
@@ -2701,11 +3398,12 @@ fn draw_rooted_async_overlay(
     radius: f64,
     moving: &[(usize, usize, usize)],
     document: &Document,
+    tokens: &Theme,
 ) {
     let dashed = Array::of2(&3.0.into(), &3.0.into());
     if checked(document, "showScout") {
         let _ = context.set_line_dash(&dashed);
-        context.set_stroke_style_str(COLORS[2]);
+        context.set_stroke_style_str(&tokens.held);
         context.set_line_width(1.5);
         for (agent, &home) in frame.homes.iter().enumerate() {
             let away = frame.statuses.get(agent) == Some(&2)
@@ -2725,7 +3423,7 @@ fn draw_rooted_async_overlay(
         .first()
         .and_then(|p| points.get(p.head as usize))
     {
-        context.set_stroke_style_str("#7c8cff");
+        context.set_stroke_style_str(&tokens.accent);
         context.set_line_width(2.5);
         context.begin_path();
         let _ = context.arc(point.0, point.1, radius + 8.0, 0.0, std::f64::consts::TAU);
@@ -2737,9 +3435,9 @@ fn draw_rooted_async_overlay(
         };
         let (x, y) = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
         context.set_fill_style_str(
-            COLORS[frame.statuses.get(agent).copied().unwrap_or(0) as usize % 3],
+            tokens.status_fill(frame.statuses.get(agent).copied().unwrap_or(1)),
         );
-        context.set_stroke_style_str("#0b1020");
+        context.set_stroke_style_str(&tokens.outline);
         context.set_line_width(1.5);
         context.begin_path();
         let _ = context.arc(
@@ -2865,7 +3563,72 @@ fn result_from_message(data: &JsValue) -> Result<ResultData, String> {
             .map(|values| Int32Array::new(&values).to_vec())
             .unwrap_or_default(),
         rendezvous: rendezvous_from_message(data),
+        visible_ids: Vec::new(),
+        walk_frames: Vec::new(),
     })
+    .map(|mut result| {
+        walk_from_message(data, &mut result);
+        result
+    })
+}
+
+/// The frames of a `random_walk` result: the engine reports them per round, in
+/// dense arrays, instead of a trace to decode.
+fn walk_from_message(data: &JsValue, result: &mut ResultData) {
+    let Ok(walk) = Reflect::get(data, &"walk".into()) else {
+        return;
+    };
+    if !walk.is_object() {
+        return;
+    }
+    let number = |name: &str| {
+        Reflect::get(&walk, &name.into())
+            .ok()
+            .and_then(|value| value.as_f64())
+            .map_or(0, |value| value as usize)
+    };
+    let (frames, agents, nodes, edges) = (
+        number("frames"),
+        number("agents"),
+        number("nodes"),
+        number("edges"),
+    );
+    let array = |name: &str| Reflect::get(&walk, &name.into()).unwrap_or(JsValue::UNDEFINED);
+    let positions = Uint32Array::new(&array("positions")).to_vec();
+    let statuses = Uint8Array::new(&array("statuses")).to_vec();
+    let roles = Uint8Array::new(&array("roles")).to_vec();
+    let boards = Uint8Array::new(&array("boards")).to_vec();
+    let present = Uint8Array::new(&array("present")).to_vec();
+    let rounds_at = Uint32Array::new(&array("roundsAt")).to_vec();
+    result.visible_ids = Int32Array::new(&array("visibleIds")).to_vec();
+    result.walk_frames = (0..frames)
+        .filter(|&f| positions.len() >= (f + 1) * agents)
+        .map(|f| {
+            let slice = |all: &[u8], width: usize| -> Vec<u8> {
+                if width == 0 || all.len() < (f + 1) * width {
+                    Vec::new()
+                } else {
+                    all[f * width..(f + 1) * width].to_vec()
+                }
+            };
+            let role_slice = slice(&roles, agents);
+            Frame {
+                step: u64::from(rounds_at.get(f).copied().unwrap_or(0)),
+                positions: positions[f * agents..(f + 1) * agents].to_vec(),
+                statuses: slice(&statuses, agents),
+                homes: vec![-1; agents],
+                // Without a fault every agent is honest: keep the frame small.
+                roles: if role_slice.iter().all(|&r| r == 0) {
+                    Vec::new()
+                } else {
+                    role_slice
+                },
+                boards: slice(&boards, nodes),
+                present: slice(&present, edges),
+                ..Frame::default()
+            }
+        })
+        .collect();
 }
 
 /// The rendezvous fields of a worker result, present when the engine ran
@@ -2901,8 +3664,13 @@ fn termination(code: u8) -> &'static str {
 fn accept_result(state: &Rc<RefCell<AppState>>, result: ResultData) {
     let mut app = state.borrow_mut();
     let starts = app.starts.clone();
-    let (frames, understood) = read_trace(&result.render_bytes, &starts, &result);
+    let (frames, understood) = if result.walk_frames.is_empty() {
+        read_trace(&result.render_bytes, &starts, &result)
+    } else {
+        (result.walk_frames.clone(), true)
+    };
     app.frames = frames;
+    app.selected = None;
     app.groups = general::Groups::decode(&result.group_bytes);
     app.frame = 0;
     app.result = Some(result.clone());
@@ -2982,8 +3750,13 @@ fn accept_result(state: &Rc<RefCell<AppState>>, result: ResultData) {
     } else {
         say(&app.document, STALE_PAGE, "error");
     }
+    let autoplay = std::mem::take(&mut app.autoplay);
     drop(app);
     resize(state);
+    emit_state(state);
+    if autoplay {
+        toggle_play(state);
+    }
 }
 
 /// Algorithms the comparison runs, RootedDisp first so its row loads first.
@@ -3057,6 +3830,44 @@ fn post_run(
             &"labels".into(),
             &Uint32Array::from(config.labels.as_slice()),
         )?;
+    }
+    if config.algorithm == "random_walk" {
+        let model = &config.model;
+        let code = |text: &str, words: &[&str]| words.iter().position(|w| *w == text).unwrap_or(0);
+        let object = Object::new();
+        let put = |name: &str, value: JsValue| Reflect::set(&object, &name.into(), &value);
+        put("directed", model.directed().into())?;
+        put("oriented", scene::oriented(&config.family).into())?;
+        put(
+            "dynamics",
+            code(&model.dynamics, &["static", "1-interval", "periodic"]).into(),
+        )?;
+        put("period", model.period.into())?;
+        put(
+            "faults",
+            code(
+                &model.faults,
+                &["none", "crash", "weak-byzantine", "strong-byzantine"],
+            )
+            .into(),
+        )?;
+        put("faultCount", model.fault_count.into())?;
+        put(
+            "comm",
+            code(&model.comm, &["none", "local", "h-hop", "global"]).into(),
+        )?;
+        put("hops", model.hops.into())?;
+        put("whiteboard", model.whiteboard.into())?;
+        put(
+            "agentIds",
+            code(&model.agent_ids, &["unique", "homonymous", "anonymous"]).into(),
+        )?;
+        put(
+            "nodeIds",
+            code(&model.node_ids, &["anonymous", "labelled"]).into(),
+        )?;
+        put("crowded", model.crowded.into())?;
+        Reflect::set(&message, &"model".into(), &object)?;
     }
     worker.post_message(&message)
 }
@@ -3228,20 +4039,12 @@ fn compare_preset(state: &Rc<RefCell<AppState>>) {
     {
         let app = state.borrow();
         let document = &app.document;
-        element::<HtmlSelectElement>(document, "algorithm").set_value("rooted");
-        element::<HtmlSelectElement>(document, "family").set_value("star");
-        element::<HtmlSelectElement>(document, "placement").set_value("rooted");
-        element::<HtmlSelectElement>(document, "traceMode").set_value("full");
-        element::<HtmlInputElement>(document, "nodes").set_value("9");
-        element::<HtmlInputElement>(document, "agents").set_value("9");
-        for id in ["gridColumnsWrap", "treeBranchingWrap", "sampleEveryWrap"] {
-            let _ = element::<Element>(document, id)
-                .class_list()
-                .add_1("hidden");
-        }
-        let _ = element::<Element>(document, "traceLimitWrap")
-            .class_list()
-            .remove_1("hidden");
+        set_value(document, "algorithm", "rooted");
+        set_value(document, "family", "star");
+        set_value(document, "placement", "rooted");
+        set_value(document, "traceMode", "full");
+        set_value(document, "nodes", "9");
+        set_value(document, "agents", "9");
     }
     compare(state);
 }
@@ -3273,13 +4076,46 @@ fn start_job(
 fn prepare(state: &Rc<RefCell<AppState>>, rooted: bool) -> Option<(Config, Graph, Vec<u32>)> {
     let document = state.borrow().document.clone();
     if rooted {
-        element::<HtmlSelectElement>(&document, "placement").set_value("rooted");
+        set_value(&document, "placement", "rooted");
     }
     let mut config = read_config(&document);
-    if config.agent_count > config.node_count {
-        say(&document, "Agents cannot exceed nodes.", "error");
+    let crowded_ok = config.algorithm == "random_walk" && config.model.crowded;
+    if config.agent_count > config.node_count && !crowded_ok {
+        say(
+            &document,
+            "Agents cannot exceed nodes. Turn on \u{201c}More agents than nodes\u{201d} with Random walk dispersion to try it.",
+            "error",
+        );
         clear_view(state);
         return None;
+    }
+    if config.family == "hypercube" && !config.node_count.is_power_of_two() {
+        say(
+            &document,
+            "A hypercube needs a power of two nodes: 2, 4, 8, 16, 32\u{2026}",
+            "error",
+        );
+        clear_view(state);
+        return None;
+    }
+    if config.family == "bipartite" && config.node_count < 2 {
+        say(
+            &document,
+            "A bipartite graph needs at least 2 nodes.",
+            "error",
+        );
+        clear_view(state);
+        return None;
+    }
+    if config.algorithm == "random_walk" {
+        // Random walks need about the graph's cover time; a lower limit would
+        // only cut the run short, as for rendezvous.
+        let nodes = config.node_count as u64;
+        let needed = (64 * nodes * nodes + 1000).min(1_000_000);
+        if config.round_limit < needed {
+            config.round_limit = needed;
+            set_value(&document, "roundLimit", &needed.to_string());
+        }
     }
     if config.algorithm == "rendezvous" {
         if let Err(message) = rendezvous_view::parse_labels(&value(&document, "labels")) {
@@ -3307,7 +4143,7 @@ fn prepare(state: &Rc<RefCell<AppState>>, rooted: bool) -> Option<(Config, Graph
         let bound = rendezvous_view::round_bound(config.node_count, &config.labels);
         if config.round_limit < bound {
             config.round_limit = bound;
-            element::<HtmlInputElement>(&document, "roundLimit").set_value(&bound.to_string());
+            set_value(&document, "roundLimit", &bound.to_string());
         }
     }
     if needs_rooted_start(&select_value(&document, "algorithm")) && config.placement != "rooted" {
@@ -3323,7 +4159,7 @@ fn prepare(state: &Rc<RefCell<AppState>>, rooted: bool) -> Option<(Config, Graph
         }
         // n agents on n nodes, whatever the agent box says.
         config.agent_count = config.node_count;
-        element::<HtmlInputElement>(&document, "agents").set_value(&config.node_count.to_string());
+        set_value(&document, "agents", &config.node_count.to_string());
     }
     if config.family == "complete" && config.node_count > 500 {
         say(
@@ -3338,7 +4174,7 @@ fn prepare(state: &Rc<RefCell<AppState>>, rooted: bool) -> Option<(Config, Graph
         config.trace_mode = "bounded".into();
         config.max_trace_records = config.max_trace_records.min(256);
         config.sample_every = config.sample_every.max(10);
-        element::<HtmlSelectElement>(&document, "traceMode").set_value("bounded");
+        set_value(&document, "traceMode", "bounded");
         say(
             &document,
             "Large visualization: switched to a bounded sampled trace.",
@@ -3372,7 +4208,7 @@ fn prepare(state: &Rc<RefCell<AppState>>, rooted: bool) -> Option<(Config, Graph
             return None;
         }
         config.agent_count = picked.len();
-        element::<HtmlInputElement>(&document, "agents").set_value(&picked.len().to_string());
+        set_value(&document, "agents", &picked.len().to_string());
         starts = picked;
     }
     let scattered = starts.windows(2).any(|pair| pair[0] != pair[1]);
@@ -3428,6 +4264,8 @@ fn forget_run(app: &mut AppState) {
     app.notes.clear();
     app.comparison.clear();
     app.compare_selected = None;
+    app.selected = None;
+    app.beat = None;
     app.layout.clear();
     app.layout_size = (0.0, 0.0);
     set_disabled(&element::<HtmlElement>(&app.document, "export"), true);
@@ -3446,7 +4284,6 @@ fn clear_view(state: &Rc<RefCell<AppState>>) {
             if let Some(window) = web_sys::window() {
                 window.clear_interval_with_handle(timer);
             }
-            set_text(&app.document, "play", "▶");
         }
         forget_run(&mut app);
         app.config = None;
@@ -3463,6 +4300,8 @@ fn clear_view(state: &Rc<RefCell<AppState>>) {
         set_timeline(&app);
     }
     render(state);
+    emit_state(state);
+    emit_selection(state);
 }
 
 /// One row of a comparison: the algorithm's UI value and its result, or the
@@ -3552,7 +4391,7 @@ fn show_comparison(state: &Rc<RefCell<AppState>>, index: usize) {
         if let Some(config) = app.config.as_mut() {
             config.algorithm.clone_from(&algorithm);
         }
-        element::<HtmlSelectElement>(&app.document, "algorithm").set_value(&algorithm);
+        set_value(&app.document, "algorithm", &algorithm);
         render_comparison(&app);
     }
     accept_result(state, result);
@@ -3752,50 +4591,174 @@ fn cancel(state: &Rc<RefCell<AppState>>) {
     say(&app.document, "Cancelled. Ready for another run.", "");
 }
 
-fn toggle_play(state: &Rc<RefCell<AppState>>) {
-    let mut app = state.borrow_mut();
-    if let Some(timer) = app.timer.take() {
-        if let Some(window) = web_sys::window() {
-            window.clear_interval_with_handle(timer);
+/// Stops the playback timer and the beat, if either is running.
+fn stop_playing(state: &Rc<RefCell<AppState>>) {
+    {
+        let mut app = state.borrow_mut();
+        if let Some(timer) = app.timer.take() {
+            if let Some(window) = web_sys::window() {
+                window.clear_interval_with_handle(timer);
+            }
         }
-        set_text(&app.document, "play", "▶");
-        return;
+        app.beat = None;
+        update_frame_label(&app);
     }
-    if app.frames.len() <= 1 {
-        return;
-    }
-    if app.frame + 1 >= app.frames.len() {
-        app.frame = 0;
-    }
-    set_text(&app.document, "play", "Ⅱ");
-    let interval = value(&app.document, "speed").parse::<i32>().unwrap_or(240);
+    render(state);
+    emit_state(state);
+}
+
+/// Starts (or restarts, at a new speed) the playback timer. In per-turn speed
+/// the timer ticks once per beat; otherwise once per frame.
+fn start_timer(state: &Rc<RefCell<AppState>>) {
+    let interval = {
+        let mut app = state.borrow_mut();
+        if let Some(timer) = app.timer.take() {
+            if let Some(window) = web_sys::window() {
+                window.clear_interval_with_handle(timer);
+            }
+        }
+        pace(&app.document).interval as i32
+    };
     let weak = Rc::clone(state);
     let callback = Closure::<dyn FnMut()>::new(move || {
-        let done = {
+        let (done, per_turn) = {
             let app = weak.borrow();
-            app.frame + 1 >= app.frames.len()
+            (
+                app.frame + 1 >= app.frames.len(),
+                pace(&app.document).turn.is_some(),
+            )
         };
         if done {
-            let mut app = weak.borrow_mut();
-            if let Some(timer) = app.timer.take() {
-                web_sys::window()
-                    .expect("window")
-                    .clear_interval_with_handle(timer);
-            }
-            set_text(&app.document, "play", "▶");
-        } else {
+            stop_playing(&weak);
+        } else if !per_turn {
+            weak.borrow_mut().beat = None;
             step_forward(&weak);
+        } else {
+            let beat = {
+                let mut app = weak.borrow_mut();
+                let next = match app.beat {
+                    None | Some(3) => 0,
+                    Some(beat) => beat + 1,
+                };
+                app.beat = Some(next);
+                update_frame_label(&app);
+                next
+            };
+            if beat == 3 {
+                step_forward(&weak);
+            } else {
+                render(&weak);
+            }
         }
     });
     let timer = web_sys::window()
         .expect("window")
         .set_interval_with_callback_and_timeout_and_arguments_0(
             callback.as_ref().unchecked_ref(),
-            interval,
+            interval.max(4),
         )
         .unwrap_or(-1);
     callback.forget();
-    app.timer = Some(timer);
+    state.borrow_mut().timer = Some(timer);
+}
+
+fn toggle_play(state: &Rc<RefCell<AppState>>) {
+    if state.borrow().timer.is_some() {
+        stop_playing(state);
+        return;
+    }
+    {
+        let mut app = state.borrow_mut();
+        if app.frames.len() <= 1 {
+            return;
+        }
+        if app.frame + 1 >= app.frames.len() {
+            app.frame = 0;
+            app.glide = None;
+        }
+        app.beat = None;
+    }
+    start_timer(state);
+    render(state);
+    emit_state(state);
+}
+
+/// Play: pause while playing, play from here when a run is loaded, and
+/// otherwise compute the run and play it as soon as it arrives.
+fn play_or_run(state: &Rc<RefCell<AppState>>) {
+    let (busy, loaded) = {
+        let app = state.borrow();
+        (app.busy, app.frames.len() > 1 && app.result.is_some())
+    };
+    if busy {
+        state.borrow_mut().autoplay = true;
+    } else if loaded || state.borrow().timer.is_some() {
+        toggle_play(state);
+    } else {
+        state.borrow_mut().autoplay = true;
+        run(state);
+    }
+}
+
+/// What a page's script needs to know about the run, as JSON: its state (the
+/// test handle's `state`), where it is and how long it is.
+fn state_json(app: &AppState) -> String {
+    let frames = app.frames.len();
+    let playing = app.timer.is_some();
+    let state = if app.busy {
+        "loading"
+    } else if playing {
+        "running"
+    } else if frames > 1 && app.frame + 1 >= frames {
+        "ended"
+    } else if frames > 1 {
+        "paused"
+    } else {
+        "ready"
+    };
+    let frame = app.frames.get(app.frame);
+    let counts = frame.map_or([0_usize; 5], |frame| {
+        let mut counts = [0_usize; 5];
+        for (agent, status) in frame.statuses.iter().enumerate() {
+            match frame.roles.get(agent) {
+                Some(1) => counts[3] += 1,
+                Some(2) => counts[4] += 1,
+                _ => counts[usize::from(*status).min(2)] += 1,
+            }
+        }
+        counts
+    });
+    serde_json::json!({
+        "state": state,
+        "playing": playing,
+        "busy": app.busy,
+        "frame": app.frame,
+        "frames": frames,
+        "round": frame.map_or(0, |frame| frame.step),
+        "rounds": app.frames.last().map_or(0, |frame| frame.step),
+        "unit": unit_word(app),
+        "algorithm": app.config.as_ref().map(|config| config.algorithm.clone()),
+        "family": app.config.as_ref().map(|config| config.family.clone()),
+        "agents": frame.map_or(0, |frame| frame.positions.len()),
+        "counts": {"settled": counts[0], "unsettled": counts[1], "waiting": counts[2], "crashed": counts[3], "byzantine": counts[4]},
+        "hasRun": app.result.is_some(),
+        "beat": app.beat,
+        "selected": app.selected.map(|selection| match selection {
+            Selection::Agent(agent) => format!("agent:{agent}"),
+            Selection::Node(node) => format!("node:{node}"),
+        }),
+    })
+    .to_string()
+}
+
+/// Tells the page the state changed. The page's hook must not call back
+/// into this crate while it runs.
+fn emit_state(state: &Rc<RefCell<AppState>>) {
+    let text = match state.try_borrow() {
+        Ok(app) => state_json(&app),
+        Err(_) => return,
+    };
+    call_hook("state", &[JsValue::from_str(&text)]);
 }
 
 fn export_json(state: &Rc<RefCell<AppState>>) {
@@ -3822,6 +4785,7 @@ fn export_json(state: &Rc<RefCell<AppState>>) {
             render_record_count: result.render_record_count,
             render_truncated: result.render_truncated,
             outputs: &result.outputs,
+            visible_ids: &result.visible_ids,
         },
         frames: &app.frames,
     };
@@ -3896,6 +4860,8 @@ fn import_file(state: &Rc<RefCell<AppState>>, event: Event) {
                 app.result = Some(data.result.clone());
                 app.frames = data.frames;
                 app.groups = None;
+                app.selected = None;
+                app.beat = None;
                 app.frame = 0;
                 refresh_notes(&mut app);
                 app.layout.clear();
@@ -4054,32 +5020,636 @@ fn validate_agent_vectors(
     Ok(())
 }
 
-fn hook_click(state: &Rc<RefCell<AppState>>, id: &str, callback: fn(&Rc<RefCell<AppState>>)) {
-    let element: Element = element(&state.borrow().document, id);
-    let state = Rc::clone(state);
-    let closure = Closure::<dyn FnMut(Event)>::new(move |_| callback(&state));
-    let _ = element.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
-    closure.forget();
-}
-
-/// The mobile drawer and its dismiss scrim are one piece of state, so both
-/// always receive the same `open` class rather than drifting apart.
-fn set_panel_open(state: &Rc<RefCell<AppState>>, open: bool) {
-    let app = state.borrow();
-    for id in ["controlPanel", "panelScrim"] {
-        let _ = element::<Element>(&app.document, id)
-            .class_list()
-            .toggle_with_force("open", open);
+/// The words for an agent's three states in the run on screen.
+fn status_names(algorithm: &str) -> [&'static str; 3] {
+    match algorithm {
+        "rooted" => ["settler (home)", "explorer", "helper"],
+        "leader_election" => ["at home", "unsettled", "visiting"],
+        "random_walk" => ["settled", "walking", "waiting"],
+        _ => ["settled", "unsettled", "waiting"],
     }
 }
 
+/// The state tokens a chip's dot is coloured with, by status.
+fn status_token(status: u8) -> &'static str {
+    match status {
+        0 => "--s-done",
+        2 => "--s-held",
+        _ => "--s-idle",
+    }
+}
+
+/// The agent standing nearest `(x, y)` within `reach` pixels, among those
+/// drawn, and failing that the nearest node within 14.
+fn pick(app: &AppState, x: f64, y: f64) -> Option<Selection> {
+    let (graph, frame) = (app.graph.as_ref()?, app.frames.get(app.frame)?);
+    if app.layout.len() != graph.node_count {
+        return None;
+    }
+    if graph.node_count <= 2500 && checked(&app.document, "showAgents") {
+        let by_node = visible_by_node(&app.document, frame, app.layout.len());
+        let radius = (2.5_f64).max((9.0_f64).min(12.0 - graph.node_count as f64 / 1800.0));
+        let at = ring_positions(&by_node, &app.layout, radius, frame.positions.len());
+        let best = at
+            .iter()
+            .enumerate()
+            .filter_map(|(agent, point)| {
+                let point = (*point)?;
+                let distance = (point.0 - x).hypot(point.1 - y);
+                (distance <= (radius * 0.58).max(2.0) + 4.0).then_some((distance, agent))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, agent)) = best {
+            return Some(Selection::Agent(agent));
+        }
+    }
+    app.layout
+        .iter()
+        .enumerate()
+        .filter_map(|(node, point)| {
+            let distance = (point.0 - x).hypot(point.1 - y);
+            (distance < 14.0).then_some((distance, node))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, node)| Selection::Node(node))
+}
+
+/// Why an agent of the random walk does what it does in this frame, in plain
+/// words: `role` and `status` are its own, `next` is where it is, and what it
+/// is, in the frame after.
+fn walk_reason(
+    role: u8,
+    status: u8,
+    node: usize,
+    next: Option<(usize, u8)>,
+    model: &ModelConfig,
+) -> String {
+    match role {
+        1 => {
+            return "It has crashed: it halts for good where it stands and never acts again."
+                .to_owned();
+        }
+        2 => {
+            return "It is Byzantine: it keeps wandering and tells every agent it meets that its node is already taken, so they move on."
+                .to_owned();
+        }
+        _ => {}
+    }
+    if status == 0 {
+        let board = if model.whiteboard > 0 {
+            ", and its claim is written on the node's whiteboard"
+        } else {
+            ""
+        };
+        return format!(
+            "It has settled on node {node}: it stays, and holds the node so that no other agent settles here{board}."
+        );
+    }
+    let dynamic = match model.dynamics.as_str() {
+        "1-interval" => " An edge may be missing this round: the adversary removes edges but keeps the graph connected.",
+        "periodic" => " An edge may be missing this round: each edge is present only at its own times.",
+        _ => "",
+    };
+    match next {
+        Some((to, settled)) if to == node && settled == 0 => format!(
+            "No agent holds node {node} and no claim is on it, so it settles here."
+        ),
+        Some((to, _)) if to != node => format!(
+            "Nobody can settle it on node {node}, so it picks one of the node's ports at random and walks to node {to}.{dynamic}"
+        ),
+        Some(_) => format!(
+            "It stays on node {node} this round: the port it picked leads nowhere it can go now, or another agent settled first.{dynamic}"
+        ),
+        None => "The run ends in this frame.".to_owned(),
+    }
+}
+
+fn list_text(items: &[String], none: &str) -> String {
+    if items.is_empty() {
+        none.to_owned()
+    } else {
+        items.join(", ")
+    }
+}
+
+/// The inspector's content for the selection, as the six groups of the kit's
+/// card: identity, position, local view, memory, next move and why. Rows are
+/// `[label, value]`, and a third item `"observer"` marks a fact only the
+/// observer knows (an index no agent can see).
+#[allow(clippy::too_many_lines)]
+fn inspect_json(app: &AppState) -> Option<String> {
+    let selection = app.selected?;
+    let (graph, frame, config) = (
+        app.graph.as_ref()?,
+        app.frames.get(app.frame)?,
+        app.config.as_ref()?,
+    );
+    let model = &config.model;
+    let neighbours = sorted_neighbors(graph);
+    let one_way = model.directed() && scene::oriented(&graph.family);
+    let ports_of = |node: usize| -> String {
+        let list: Vec<usize> = if one_way {
+            graph
+                .edges
+                .chunks_exact(2)
+                .filter(|edge| edge[0] as usize == node)
+                .map(|edge| edge[1] as usize)
+                .collect()
+        } else {
+            neighbours.get(node).cloned().unwrap_or_default()
+        };
+        if list.is_empty() {
+            "none".to_owned()
+        } else {
+            list.iter()
+                .enumerate()
+                .map(|(port, to)| format!("{port}\u{2192}{to}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    };
+    let board_text = |node: usize| -> Option<&'static str> {
+        frame.boards.get(node).map(|state| match state {
+            0 => "empty",
+            1 => "claim bit set by the settled agent",
+            _ => "claim bit set, but nobody settled here: forged",
+        })
+    };
+    let names = status_names(&config.algorithm);
+    let next = app.frames.get(app.frame + 1);
+    let shown = app
+        .groups
+        .as_ref()
+        .map(|groups| groups.at(frame.step, frame.positions.len()));
+    let why = {
+        let note = app.notes.get(app.frame).cloned().unwrap_or_default();
+        let probe = frame_caption(frame);
+        let both = [note, probe]
+            .into_iter()
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" \u{b7} ");
+        if both.is_empty() {
+            None
+        } else {
+            Some(both)
+        }
+    };
+    let value = match selection {
+        Selection::Agent(agent) => {
+            let node = *frame.positions.get(agent)? as usize;
+            let status = frame.statuses.get(agent).copied().unwrap_or(1);
+            let role = frame.roles.get(agent).copied().unwrap_or(0);
+            let (label, token) = match role {
+                1 => ("crashed", "--f-crash"),
+                2 => ("Byzantine", "--f-byzantine"),
+                _ => (names[usize::from(status).min(2)], status_token(status)),
+            };
+            let here: Vec<String> = frame
+                .positions
+                .iter()
+                .enumerate()
+                .filter(|(other, at)| **at as usize == node && *other != agent)
+                .map(|(other, _)| other.to_string())
+                .collect();
+            let shown_id = app
+                .result
+                .as_ref()
+                .and_then(|result| result.visible_ids.get(agent))
+                .copied();
+            let mut identity = Vec::new();
+            match shown_id {
+                Some(id) if id >= 0 => {
+                    identity.push(serde_json::json!(["ID shown to others", id.to_string()]));
+                    identity.push(serde_json::json!([
+                        "Observer index",
+                        agent.to_string(),
+                        "observer"
+                    ]));
+                }
+                Some(_) => {
+                    identity.push(serde_json::json!(["ID shown to others", "none: anonymous"]));
+                    identity.push(serde_json::json!([
+                        "Observer index",
+                        agent.to_string(),
+                        "observer"
+                    ]));
+                }
+                None => identity.push(serde_json::json!(["Agent", agent.to_string()])),
+            }
+            if let Some(&(role, level, leader)) = shown.as_ref().and_then(|roles| roles.get(agent))
+            {
+                identity.push(serde_json::json!([
+                    "Role",
+                    general::ROLE_NAMES[role as usize % 6]
+                ]));
+                identity.push(serde_json::json!(["Group", format!("{level}:{leader}")]));
+            }
+            let mut position = vec![serde_json::json!(["Node", node.to_string()])];
+            if let Some(from) = frame.transit.get(agent).filter(|from| **from >= 0) {
+                position.push(serde_json::json!([
+                    "On an edge",
+                    format!("from node {from}")
+                ]));
+            }
+            if let Some(home) = frame.homes.get(agent).filter(|home| **home >= 0) {
+                position.push(serde_json::json!(["Home", home.to_string()]));
+            }
+            let mut view = vec![
+                serde_json::json!(["Agents here", list_text(&here, "none")]),
+                serde_json::json!(["Ports", ports_of(node)]),
+            ];
+            if config.algorithm == "random_walk" {
+                view.insert(0, serde_json::json!(["Sees", look_sentence(model)]));
+            }
+            if let Some(text) = board_text(node) {
+                view.push(serde_json::json!(["Whiteboard", text]));
+            }
+            let mut memory = vec![serde_json::json!(["State", label])];
+            if config.algorithm == "leader_election" {
+                let min = frame.minimums.get(agent).copied().unwrap_or(agent as i32);
+                memory.push(serde_json::json!([
+                    "Smallest ID seen",
+                    (min + 1).to_string()
+                ]));
+            }
+            if role == 2 {
+                memory.push(serde_json::json!([
+                    "Behaviour",
+                    "wanders, and tells every agent it meets that its node is taken"
+                ]));
+            }
+            if role == 1 {
+                memory.push(serde_json::json!([
+                    "Behaviour",
+                    "halted for good where it stands"
+                ]));
+            }
+            let next_rows = match next.and_then(|next| next.positions.get(agent)) {
+                Some(&to) if to as usize != node => vec![
+                    serde_json::json!(["Next node", to.to_string()]),
+                    serde_json::json!([
+                        "Via port",
+                        port_to(graph, node as u32, to, one_way)
+                            .map_or_else(|| "?".to_owned(), |port| port.to_string())
+                    ]),
+                ],
+                Some(_) => vec![serde_json::json!(["Next", "stays on this node"])],
+                None => Vec::new(),
+            };
+            let why = if config.algorithm == "random_walk" {
+                Some(walk_reason(
+                    role,
+                    status,
+                    node,
+                    next.and_then(|next| {
+                        Some((
+                            *next.positions.get(agent)? as usize,
+                            *next.statuses.get(agent)?,
+                        ))
+                    }),
+                    model,
+                ))
+            } else {
+                why
+            };
+            serde_json::json!({
+                "kind": "agent",
+                "title": format!("Agent {agent}"),
+                "chip": {"label": label, "token": token},
+                "identity": identity,
+                "position": position,
+                "view": view,
+                "memory": memory,
+                "next": next_rows,
+                "why": why,
+            })
+        }
+        Selection::Node(node) => {
+            let here: Vec<String> = frame
+                .positions
+                .iter()
+                .enumerate()
+                .filter(|(_, at)| **at as usize == node)
+                .map(|(agent, _)| agent.to_string())
+                .collect();
+            let (first, last) = {
+                let visited = |f: &Frame| f.positions.iter().any(|&at| at as usize == node);
+                (
+                    app.frames.iter().position(visited),
+                    app.frames.iter().rposition(visited),
+                )
+            };
+            let mut identity = vec![serde_json::json!([
+                "Degree",
+                neighbours.get(node).map_or(0, Vec::len).to_string()
+            ])];
+            identity.push(serde_json::json!([
+                "Label",
+                if model.node_ids == "labelled" {
+                    node.to_string()
+                } else {
+                    "anonymous: agents see only its ports".to_owned()
+                }
+            ]));
+            if model.node_ids != "labelled" && config.algorithm == "random_walk" {
+                identity.push(serde_json::json!([
+                    "Observer index",
+                    node.to_string(),
+                    "observer"
+                ]));
+            }
+            let mut view = vec![
+                serde_json::json!(["Ports", ports_of(node)]),
+                serde_json::json!(["Agents here", list_text(&here, "none")]),
+            ];
+            if let Some(text) = board_text(node) {
+                view.push(serde_json::json!(["Whiteboard", text]));
+            }
+            let history = match (first, last) {
+                (Some(first), Some(last)) => vec![
+                    serde_json::json!(["First occupied", format!("frame {first}")]),
+                    serde_json::json!(["Last occupied", format!("frame {last}")]),
+                ],
+                _ => vec![serde_json::json!(["History", "never occupied"])],
+            };
+            serde_json::json!({
+                "kind": "node",
+                "title": format!("Node {node}"),
+                "chip": {
+                    "label": if here.is_empty() { "empty" } else { "occupied" },
+                    "token": if here.is_empty() { "--e-neutral" } else { "--s-idle" },
+                },
+                "identity": identity,
+                "position": [["Node", node.to_string()]],
+                "view": view,
+                "memory": history,
+                "next": [],
+                "why": why,
+            })
+        }
+    };
+    Some(value.to_string())
+}
+
+/// Tells the page what the inspector should show: the selection's content,
+/// or `null` when nothing is selected.
+fn emit_selection(state: &Rc<RefCell<AppState>>) {
+    let text = match state.try_borrow() {
+        Ok(app) => inspect_json(&app),
+        Err(_) => return,
+    };
+    call_hook(
+        "select",
+        &[text.map_or(JsValue::NULL, |text| JsValue::from_str(&text))],
+    );
+}
+
+/// Selects the agent or node under a click, or clears the selection.
+fn select_at(state: &Rc<RefCell<AppState>>, x: f64, y: f64) {
+    let picked = {
+        let app = state.borrow();
+        pick(&app, x, y)
+    };
+    state.borrow_mut().selected = picked;
+    render(state);
+    emit_state(state);
+    emit_selection(state);
+}
+
+/// A click on the canvas places an agent in the click placement, and
+/// otherwise selects.
+fn canvas_click(state: &Rc<RefCell<AppState>>, event: &MouseEvent) {
+    let placing = {
+        let app = state.borrow();
+        !app.busy && select_value(&app.document, "placement") == "click"
+    };
+    if placing {
+        place_click(state, event);
+        return;
+    }
+    let (x, y) = {
+        let app = state.borrow();
+        let rect = app.canvas.get_bounding_client_rect();
+        (
+            f64::from(event.client_x()) - rect.left(),
+            f64::from(event.client_y()) - rect.top(),
+        )
+    };
+    select_at(state, x, y);
+}
+
+/// The running page, or nothing before `start`.
+fn app() -> Option<Rc<RefCell<AppState>>> {
+    APP.with(|app| app.borrow().clone())
+}
+
+/// A setting changed in the page's panel. The page keeps the panel; this crate
+/// keeps the values it runs with.
+#[wasm_bindgen]
+pub fn on_setting(key: &str, text: &str) {
+    SETTINGS.with(|settings| {
+        settings
+            .borrow_mut()
+            .insert(key.to_owned(), text.to_owned());
+    });
+    let Some(state) = app() else {
+        return;
+    };
+    match key {
+        "speed" if state.borrow().timer.is_some() => start_timer(&state),
+        "showEdges" | "showPorts" | "showAgents" | "showSettled" | "showUnsettled"
+        | "showScout" => render(&state),
+        "placement" | "family" | "nodes" | "gridColumns" | "treeBranching" | "seed" => {
+            if key == "placement" {
+                state.borrow_mut().starts.clear();
+            }
+            let document = state.borrow().document.clone();
+            sync_groups_input(&document);
+            sync_agent_count(&document);
+            preview(&state);
+        }
+        _ => {}
+    }
+}
+
+/// Play, pause, or compute the run and play it.
+#[wasm_bindgen]
+pub fn ccm_play() {
+    if let Some(state) = app() {
+        play_or_run(&state);
+    }
+}
+
+/// Pauses.
+#[wasm_bindgen]
+pub fn ccm_pause() {
+    if let Some(state) = app() {
+        if state.borrow().timer.is_some() {
+            stop_playing(&state);
+        }
+    }
+}
+
+/// One step: `unit` is `"event"` (one frame) or `"time"` (one round); `back`
+/// goes the other way. Playback pauses.
+#[wasm_bindgen]
+pub fn ccm_step(unit: &str, back: bool) {
+    let Some(state) = app() else {
+        return;
+    };
+    if state.borrow().timer.is_some() {
+        stop_playing(&state);
+    }
+    state.borrow_mut().beat = None;
+    if back {
+        step_back(&state);
+    } else {
+        step_forward_by(&state, unit == "time");
+    }
+}
+
+/// A new run from the current settings, paused at its start. With `play`, it
+/// plays when it arrives.
+#[wasm_bindgen]
+pub fn ccm_reset(play: bool) {
+    let Some(state) = app() else {
+        return;
+    };
+    if state.borrow().busy {
+        return;
+    }
+    stop_playing(&state);
+    run(&state);
+    state.borrow_mut().autoplay = play;
+}
+
+/// Shows frame `index`.
+#[wasm_bindgen]
+pub fn ccm_seek(index: u32) {
+    if let Some(state) = app() {
+        if state.borrow().timer.is_some() {
+            stop_playing(&state);
+        }
+        set_frame(&state, index as isize);
+    }
+}
+
+/// Selects `"agent"` or `"node"` number `index`; anything else clears the
+/// selection.
+#[wasm_bindgen]
+pub fn ccm_select(kind: &str, index: u32) {
+    let Some(state) = app() else {
+        return;
+    };
+    let selection = match kind {
+        "agent" => Some(Selection::Agent(index as usize)),
+        "node" => Some(Selection::Node(index as usize)),
+        _ => None,
+    };
+    state.borrow_mut().selected = selection;
+    render(&state);
+    emit_state(&state);
+    emit_selection(&state);
+}
+
+/// The run's state as JSON: `state`, `frame`, `frames`, `round`, `counts`...
+#[wasm_bindgen]
+pub fn ccm_state() -> String {
+    app().map_or_else(|| "{}".to_owned(), |state| state_json(&state.borrow()))
+}
+
+/// Draws again, after the page changed a design token (a theme change).
+#[wasm_bindgen]
+pub fn ccm_redraw() {
+    THEME.with(|cache| *cache.borrow_mut() = None);
+    if let Some(state) = app() {
+        render(&state);
+    }
+}
+
+/// The comparison and preset commands of the Examples menu.
+#[wasm_bindgen]
+pub fn ccm_command(name: &str) {
+    let Some(state) = app() else {
+        return;
+    };
+    match name {
+        "compare" => compare(&state),
+        "compare-preset" => compare_preset(&state),
+        "compare-schedules" => compare_schedules(&state),
+        "two-groups" => general_preset(&state, "path", 6, &[0, 0, 0, 0, 3, 3]),
+        "three-groups" => general_preset(&state, "cycle", 8, &[1, 5, 5, 4, 4, 1, 4, 1]),
+        "cancel" => cancel(&state),
+        "export-json" => export_json(&state),
+        _ => {}
+    }
+}
+
+/// The frames of the loaded run as CSV: one row per frame, with the round, the
+/// agents in each state, the nodes held, and how many agents moved.
+#[wasm_bindgen]
+pub fn ccm_csv() -> String {
+    let Some(state) = app() else {
+        return String::new();
+    };
+    let app = state.borrow();
+    let mut out = String::from(
+        "frame,round,phase,settled,unsettled,waiting,crashed,byzantine,occupied_nodes,moved\n",
+    );
+    for (index, frame) in app.frames.iter().enumerate() {
+        let mut counts = [0_usize; 5];
+        for (agent, status) in frame.statuses.iter().enumerate() {
+            match frame.roles.get(agent) {
+                Some(1) => counts[3] += 1,
+                Some(2) => counts[4] += 1,
+                _ => counts[usize::from(*status).min(2)] += 1,
+            }
+        }
+        let occupied: BTreeSet<u32> = frame.positions.iter().copied().collect();
+        let moved = index
+            .checked_sub(1)
+            .and_then(|before| app.frames.get(before))
+            .map_or(0, |before| {
+                before
+                    .positions
+                    .iter()
+                    .zip(&frame.positions)
+                    .filter(|(a, b)| a != b)
+                    .count()
+            });
+        out.push_str(&format!(
+            "{index},{},{},{},{},{},{},{},{},{moved}\n",
+            frame.step,
+            frame
+                .phase
+                .map_or_else(String::new, |p| phase_name(p).to_owned()),
+            counts[0],
+            counts[1],
+            counts[2],
+            counts[3],
+            counts[4],
+            occupied.len()
+        ));
+    }
+    out
+}
+
+/// Wires the simulator page. The page's own script builds the panels and
+/// registers `window.ccmHooks` first; this crate then owns the run, the
+/// playback and the canvas.
+///
+/// # Errors
+///
+/// Returns an error when the window or document is unavailable or the canvas
+/// cannot be observed.
 #[wasm_bindgen]
 pub fn start() -> Result<(), JsValue> {
     let window = web_sys::window().ok_or_else(|| JsValue::from_str("window unavailable"))?;
     let document = window
         .document()
         .ok_or_else(|| JsValue::from_str("document unavailable"))?;
-    let canvas: HtmlCanvasElement = element(&document, "networkCanvas");
+    let canvas: HtmlCanvasElement = element(&document, "canvas");
     let state = Rc::new(RefCell::new(AppState {
         document: document.clone(),
         canvas,
@@ -4101,39 +5671,11 @@ pub fn start() -> Result<(), JsValue> {
         layout: Vec::new(),
         layout_size: (0.0, 0.0),
         compare_seed: None,
+        selected: None,
+        beat: None,
+        autoplay: false,
     }));
-    hook_click(&state, "run", run);
-    hook_click(&state, "compare", compare);
-    hook_click(&state, "comparePreset", compare_preset);
-    hook_click(&state, "presetTwoGroups", |s| {
-        general_preset(s, "path", 6, &[0, 0, 0, 0, 3, 3]);
-    });
-    hook_click(&state, "presetThreeGroups", |s| {
-        general_preset(s, "cycle", 8, &[1, 5, 5, 4, 4, 1, 4, 1]);
-    });
-    for id in [
-        "placement",
-        "family",
-        "nodes",
-        "gridColumns",
-        "treeBranching",
-        "seed",
-    ] {
-        let target: Element = element(&document, id);
-        let state = Rc::clone(&state);
-        let placement = id == "placement";
-        let closure = Closure::<dyn FnMut(Event)>::new(move |_| {
-            let document = state.borrow().document.clone();
-            sync_groups_input(&document);
-            sync_agent_count(&document);
-            if placement {
-                state.borrow_mut().starts.clear();
-            }
-            preview(&state);
-        });
-        let _ = target.add_event_listener_with_callback("change", closure.as_ref().unchecked_ref());
-        closure.forget();
-    }
+    APP.with(|app| *app.borrow_mut() = Some(Rc::clone(&state)));
     {
         // One listener for the whole comparison table: a row's Play button
         // carries its index in `data-compare`.
@@ -4153,64 +5695,19 @@ pub fn start() -> Result<(), JsValue> {
             .add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
         closure.forget();
     }
-    hook_click(&state, "cancel", cancel);
-    hook_click(&state, "compareSchedules", compare_schedules);
-    hook_click(&state, "export", export_json);
-    hook_click(&state, "prev", |s| {
-        let prev = {
-            let app = s.borrow();
-            let marked = |j| group_change(&app, j);
-            prev_frame(
-                &app.frames,
-                app.frame,
-                checked(&app.document, "skipStill"),
-                &marked,
-            )
-        };
-        set_frame(s, prev as isize);
-    });
-    hook_click(&state, "next", step_forward);
-    hook_click(&state, "play", toggle_play);
-    let timeline: HtmlInputElement = element(&document, "timeline");
+    let scrub: HtmlInputElement = element(&document, "scrub");
     {
         let state = Rc::clone(&state);
         let closure = Closure::<dyn FnMut(Event)>::new(move |_| {
-            let n = value(&state.borrow().document, "timeline")
+            if state.borrow().timer.is_some() {
+                stop_playing(&state);
+            }
+            let n = value(&state.borrow().document, "scrub")
                 .parse::<isize>()
                 .unwrap_or(0);
             set_frame(&state, n);
         });
-        let _ =
-            timeline.add_event_listener_with_callback("input", closure.as_ref().unchecked_ref());
-        closure.forget();
-    }
-    let speed: HtmlInputElement = element(&document, "speed");
-    {
-        let state = Rc::clone(&state);
-        let closure = Closure::<dyn FnMut(Event)>::new(move |_| {
-            let app = state.borrow();
-            set_text(
-                &app.document,
-                "speedValue",
-                &format!("{} ms", value(&app.document, "speed")),
-            );
-        });
-        let _ = speed.add_event_listener_with_callback("input", closure.as_ref().unchecked_ref());
-        closure.forget();
-    }
-    for id in [
-        "showEdges",
-        "showPorts",
-        "showAgents",
-        "showSettled",
-        "showUnsettled",
-        "showScout",
-    ] {
-        let checkbox: HtmlInputElement = element(&document, id);
-        let state = Rc::clone(&state);
-        let closure = Closure::<dyn FnMut(Event)>::new(move |_| render(&state));
-        let _ =
-            checkbox.add_event_listener_with_callback("change", closure.as_ref().unchecked_ref());
+        let _ = scrub.add_event_listener_with_callback("input", closure.as_ref().unchecked_ref());
         closure.forget();
     }
     let import: HtmlInputElement = element(&document, "import");
@@ -4220,73 +5717,7 @@ pub fn start() -> Result<(), JsValue> {
         let _ = import.add_event_listener_with_callback("change", closure.as_ref().unchecked_ref());
         closure.forget();
     }
-    let family: HtmlSelectElement = element(&document, "family");
-    {
-        let document = document.clone();
-        let closure = Closure::<dyn FnMut(Event)>::new(move |_| {
-            let family = select_value(&document, "family");
-            let _ = element::<Element>(&document, "gridColumnsWrap")
-                .class_list()
-                .toggle_with_force("hidden", family != "grid");
-            let _ = element::<Element>(&document, "treeBranchingWrap")
-                .class_list()
-                .toggle_with_force("hidden", family != "tree");
-        });
-        let _ = family.add_event_listener_with_callback("change", closure.as_ref().unchecked_ref());
-        closure.forget();
-    }
-    {
-        let placement: HtmlSelectElement = element(&document, "placement");
-        let document = document.clone();
-        let closure = Closure::<dyn FnMut(Event)>::new(move |_| sync_groups_input(&document));
-        let _ =
-            placement.add_event_listener_with_callback("change", closure.as_ref().unchecked_ref());
-        closure.forget();
-    }
-    {
-        let algorithm: HtmlSelectElement = element(&document, "algorithm");
-        let document = document.clone();
-        let closure = Closure::<dyn FnMut(Event)>::new(move |_| sync_schedule_menu(&document));
-        let _ =
-            algorithm.add_event_listener_with_callback("change", closure.as_ref().unchecked_ref());
-        closure.forget();
-    }
-    // The browser may restore the menus on reload, so sync them once now.
-    sync_schedule_menu(&document);
-    let trace: HtmlSelectElement = element(&document, "traceMode");
-    {
-        let document = document.clone();
-        let closure = Closure::<dyn FnMut(Event)>::new(move |_| {
-            let mode = select_value(&document, "traceMode");
-            let _ = element::<Element>(&document, "traceLimitWrap")
-                .class_list()
-                .toggle_with_force("hidden", mode == "off");
-            let _ = element::<Element>(&document, "sampleEveryWrap")
-                .class_list()
-                .toggle_with_force("hidden", mode != "bounded");
-        });
-        let _ = trace.add_event_listener_with_callback("change", closure.as_ref().unchecked_ref());
-        closure.forget();
-    }
-    hook_click(&state, "themeToggle", |s| {
-        let app = s.borrow();
-        let root = app.document.document_element().expect("root");
-        let dark = root
-            .get_attribute("data-theme")
-            .unwrap_or_else(|| "dark".into())
-            == "dark";
-        let theme = if dark { "light" } else { "dark" };
-        let _ = root.set_attribute("data-theme", theme);
-        if let Ok(Some(storage)) = web_sys::window().expect("window").local_storage() {
-            let _ = storage.set_item("ccm-theme", theme);
-        }
-        drop(app);
-        render(s);
-    });
-    hook_click(&state, "panelToggle", |s| set_panel_open(s, true));
-    hook_click(&state, "closePanel", |s| set_panel_open(s, false));
-    hook_click(&state, "panelScrim", |s| set_panel_open(s, false));
-    let canvas: HtmlCanvasElement = element(&document, "networkCanvas");
+    let canvas: HtmlCanvasElement = element(&document, "canvas");
     {
         let state = Rc::clone(&state);
         let closure = Closure::<dyn FnMut(MouseEvent)>::new(move |event| tooltip(&state, event));
@@ -4297,7 +5728,7 @@ pub fn start() -> Result<(), JsValue> {
     {
         let state = Rc::clone(&state);
         let closure = Closure::<dyn FnMut(MouseEvent)>::new(move |event: MouseEvent| {
-            place_click(&state, &event)
+            canvas_click(&state, &event);
         });
         let _ = canvas.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
         closure.forget();
@@ -4317,23 +5748,21 @@ pub fn start() -> Result<(), JsValue> {
         resize(&observer_state);
     });
     let observer = ResizeObserver::new(observer_callback.as_ref().unchecked_ref())?;
-    observer.observe(&element::<Element>(&document, "canvasWrap"));
+    observer.observe(&element::<Element>(&document, "stage"));
     observer_callback.forget();
     state.borrow_mut().observer = Some(observer);
     let state_resize = Rc::clone(&state);
     let closure = Closure::<dyn FnMut(Event)>::new(move |_| resize(&state_resize));
     window.add_event_listener_with_callback("resize", closure.as_ref().unchecked_ref())?;
     closure.forget();
-    resize(&state);
-    if let Ok(Some(storage)) = window.local_storage() {
-        if let Ok(Some(theme)) = storage.get_item("ccm-theme") {
-            let _ = document
-                .document_element()
-                .expect("root")
-                .set_attribute("data-theme", &theme);
-        }
+    // The page's script changes the theme; the canvas draws with its tokens.
+    {
+        let state = Rc::clone(&state);
+        hook_theme_toggle(&document, move || render(&state));
     }
+    resize(&state);
     create_worker(&state);
+    emit_state(&state);
     Ok(())
 }
 
@@ -4510,6 +5939,7 @@ mod tests {
             sample_every: 4,
             groups,
             labels: Vec::new(),
+            model: ModelConfig::default(),
         };
         assert_eq!(start_nodes(&config("rooted", 3)), vec![0; 7]);
         let grouped = start_nodes(&config("groups", 3));
@@ -4571,6 +6001,8 @@ mod tests {
             rendezvous: None,
             group_bytes: Vec::new(),
             outputs: Vec::new(),
+            visible_ids: Vec::new(),
+            walk_frames: Vec::new(),
         };
         assert_eq!(trace_frames(&result.render_bytes, &[0], &result).len(), 2);
     }
@@ -4593,6 +6025,8 @@ mod tests {
             rendezvous: None,
             group_bytes: Vec::new(),
             outputs: Vec::new(),
+            visible_ids: Vec::new(),
+            walk_frames: Vec::new(),
         };
         let (frames, understood) = read_trace(&result.render_bytes, &[0], &result);
         assert!(!understood);
@@ -4697,6 +6131,8 @@ mod tests {
             group_bytes: Vec::new(),
             outputs: vec![0, 0, 0],
             rendezvous: None,
+            visible_ids: Vec::new(),
+            walk_frames: Vec::new(),
         };
         (bytes, result)
     }
@@ -4806,6 +6242,7 @@ mod tests {
             sample_every: 4,
             groups: 3,
             labels: Vec::new(),
+            model: ModelConfig::default(),
         };
         let starts = start_nodes(&config);
         let distinct: BTreeSet<u32> = starts.iter().copied().collect();
@@ -5121,6 +6558,8 @@ mod tests {
             rendezvous: None,
             group_bytes: Vec::new(),
             outputs: Vec::new(),
+            visible_ids: Vec::new(),
+            walk_frames: Vec::new(),
         };
         let frames = trace_frames(&result.render_bytes, &[0], &result);
         assert_eq!(
@@ -5158,6 +6597,8 @@ mod tests {
             rendezvous: None,
             group_bytes: Vec::new(),
             outputs: Vec::new(),
+            visible_ids: Vec::new(),
+            walk_frames: Vec::new(),
         };
         let frames = trace_frames(&result.render_bytes, &[0], &result);
         let phases: Vec<Option<u8>> = frames.iter().map(|frame| frame.phase).collect();

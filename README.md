@@ -219,9 +219,13 @@ instead.
 - `ccm-wasm`: typed bindings and compact versioned binary render stream.
 - `ccm-web`: Rust/web-sys controls, trace decoding, playback, import/export,
   responsive behavior, and Canvas 2D renderer.
-- `index.html` and `app.css`: static browser shell and styling; `main.js` is the
-  manifest-aware generated-module bootstrap and `worker.js` is the narrow,
-  typed-array worker/WASM bridge.
+- `index.html`, `web/` (vendored `kit/`, `settings.js`, `app.js`, `ccm.css`):
+  the simulator's page, built on the shared Mobility Matters kit; `app.css` styles
+  the dashboard and flowchart pages; `main.js` is the manifest-aware
+  generated-module bootstrap and `worker.js` is the narrow, typed-array
+  worker/WASM bridge. `node scripts/serve.mjs` serves it locally without caching;
+  `scripts/{kit,tokens}-check.mjs` and `scripts/{ui,embed,responsive}-check.mjs`
+  (headless Chrome) check the page.
 
 See [architecture](docs/architecture.md),
 [simulation model](docs/simulation-model.md), and

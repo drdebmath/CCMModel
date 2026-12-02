@@ -96,13 +96,13 @@ fn class(shape: Shape) -> &'static str {
 fn mermaid(chart: &Chart) -> String {
     let mut out = String::from("```mermaid\nflowchart TD\n");
     out.push_str(
-        "    classDef k_entry fill:#e8eaff,stroke:#5b6cf0,color:#111,stroke-width:1.5px\n",
+        "    classDef k_entry fill:#e8eaff,stroke:#5b6cf0,color:#111,stroke-width:1.5px\n", // tokens-check: allow
     );
-    out.push_str("    classDef k_step fill:#ffffff,stroke:#8b98b3,color:#111\n");
-    out.push_str("    classDef k_decision fill:#fff4dc,stroke:#c98a12,color:#111\n");
-    out.push_str("    classDef k_end fill:#ddf6ef,stroke:#0f9e82,color:#111,stroke-width:1.5px\n");
+    out.push_str("    classDef k_step fill:#ffffff,stroke:#8b98b3,color:#111\n"); // tokens-check: allow
+    out.push_str("    classDef k_decision fill:#fff4dc,stroke:#c98a12,color:#111\n"); // tokens-check: allow
+    out.push_str("    classDef k_end fill:#ddf6ef,stroke:#0f9e82,color:#111,stroke-width:1.5px\n"); // tokens-check: allow
     out.push_str(
-        "    classDef k_aside fill:#f6f7fa,stroke:#8b98b3,color:#333,stroke-dasharray:4 3\n",
+        "    classDef k_aside fill:#f6f7fa,stroke:#8b98b3,color:#333,stroke-dasharray:4 3\n", // tokens-check: allow
     );
 
     let node_text = |id: &str| {

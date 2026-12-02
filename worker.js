@@ -137,6 +137,7 @@ self.onmessage = async ({ data }) => {
 // One simulation on the prepared inputs in `data`, as typed arrays the main
 // thread reads without copying.
 function runOne(name, data) {
+  if (name === 'random_walk') return runWalk(data);
   const traceMode = data.traceMode === 'full'
     ? wasm.TraceMode.Full
     : data.traceMode === 'bounded' ? wasm.TraceMode.Bounded : wasm.TraceMode.Off;
@@ -178,6 +179,59 @@ function runOne(name, data) {
   }
 }
 
+// RandomWalkDisp, the reference algorithm for the assumption axes. It has no
+// trace to decode: the engine reports every round's state in dense arrays,
+// which the page turns into frames.
+function runWalk(data) {
+  const model = data.model ?? {};
+  const simulation = new wasm.WalkSimulation(
+    data.nodeCount, new Uint32Array(data.edges), new Uint32Array(data.starts),
+    Boolean(model.directed), Boolean(model.oriented), BigInt(data.scheduleSeed ?? 0), BigInt(data.roundLimit),
+  );
+  try {
+    simulation.set_dynamics(model.dynamics ?? 0, model.period ?? 3);
+    simulation.set_faults(model.faults ?? 0, model.faultCount ?? 1);
+    simulation.set_communication(model.comm ?? 1, model.hops ?? 2);
+    simulation.set_whiteboard(model.whiteboard ?? 0);
+    simulation.set_ids(model.agentIds ?? 0, model.nodeIds ?? 0);
+    simulation.set_allow_crowded(Boolean(model.crowded));
+    const output = simulation.run();
+    try {
+      const frames = output.frames();
+      const positions = output.positions();
+      const statuses = output.statuses();
+      const agents = output.agents();
+      const last = Math.max(0, frames - 1);
+      return {
+        positions: positions.slice(last * agents, (last + 1) * agents),
+        statuses: statuses.slice(last * agents, (last + 1) * agents),
+        homes: new Int32Array(agents).fill(-1),
+        terminationCode: output.termination_code(),
+        rounds: Number(output.rounds()), moves: Number(output.moves()), probes: 0,
+        renderRecordCount: frames,
+        renderTruncated: output.truncated(),
+        renderBytes: new Uint8Array(0),
+        meetingNode: -1, meetingRound: 0, blockLen: 0, roundBound: 0, memoryBits: 0,
+        groupBytes: new Uint8Array(0),
+        outputs: new Int32Array(0),
+        walk: {
+          frames, agents, nodes: output.nodes(), edges: output.edges(),
+          positions, statuses, roles: output.roles(), boards: output.boards(), present: output.present(),
+          roundsAt: output.rounds_at(), visibleIds: output.visible_ids(),
+        },
+      };
+    } finally {
+      output.free();
+    }
+  } finally {
+    simulation.free();
+  }
+}
+
 function transferables(result) {
-  return [result.positions.buffer, result.statuses.buffer, result.homes.buffer, result.renderBytes.buffer, result.groupBytes.buffer, result.outputs.buffer];
+  const buffers = [result.positions.buffer, result.statuses.buffer, result.homes.buffer, result.renderBytes.buffer, result.groupBytes.buffer, result.outputs.buffer];
+  if (result.walk) {
+    for (const array of Object.values(result.walk)) if (ArrayBuffer.isView(array)) buffers.push(array.buffer);
+  }
+  return buffers;
 }

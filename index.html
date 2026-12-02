@@ -1,162 +1,168 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Interactive simulator for mobile-agent dispersion algorithms">
+  <meta name="description" content="Interactive simulator for mobile-agent dispersion algorithms, running a Rust core in your browser.">
   <title>CCM Network Lab</title>
-  <link rel="stylesheet" href="./app.css">
-</head>
-<body class="lab">
-  <header class="topbar">
-    <div class="brand"><span class="brand-mark" aria-hidden="true">◈</span><span>CCM Network Lab</span></div>
-    <div class="top-actions">
-      <nav class="top-nav" aria-label="Pages"><a class="text-link" href="./dashboard.html">Dashboard</a><a class="text-link" href="./docs.html">Flowcharts</a><a class="text-link" href="https://github.com/drdebmath/CCMModel/tree/main/docs" target="_blank" rel="noopener noreferrer">Docs</a></nav>
-      <span id="engineState" class="engine-state" role="status">Loading…</span>
-      <button id="themeToggle" class="icon-button" type="button" aria-label="Switch theme">☀</button>
-      <button id="panelToggle" class="icon-button mobile-only" type="button" aria-label="Open controls">☰</button>
-    </div>
-  </header>
-
-  <div class="app-shell">
-    <aside id="controlPanel" class="controls" aria-label="Simulation controls">
-      <div class="panel-heading"><div><p class="eyebrow">EXPERIMENT</p><h1>Network simulation</h1></div><button id="closePanel" class="icon-button mobile-only" type="button" aria-label="Close controls">×</button></div>
-
-      <div class="panel-tabs" role="tablist" aria-label="Sidebar">
-        <button id="tabParams" class="panel-tab" type="button" role="tab" aria-selected="true" aria-controls="paramsPane">Setup</button><button id="tabAlgos" class="panel-tab" type="button" role="tab" aria-selected="false" aria-controls="algosPane" tabindex="-1">Algorithms</button>
-      </div>
-
-      <div class="controls-body">
-        <div id="paramsPane" class="tab-pane" role="tabpanel" aria-labelledby="tabParams">
-        <section class="control-section"><h2><span class="step" aria-hidden="true">1</span>Algorithm</h2>
-          <label>Algorithm<select id="algorithm"><option value="drop">Drop and Freeze</option><option value="help">Help by Scouts</option><option value="p1tree">P1Tree</option><option value="rooted">RootedDisp</option><option value="rooted_async">RootedAsync</option><option value="general">GeneralDisp</option><option value="leader_election">Leader election</option><option value="rendezvous">Rendezvous (2 agents)</option></select></label>
-          <label id="scheduleWrap" class="hidden">Schedule<select id="schedule"><option value="sync">Synchronous (rounds)</option><option value="async">Asynchronous (epochs)</option></select></label>
-          <div id="compareWrap" class="compare hidden">
-            <button id="compareSchedules" class="secondary" type="button">Compare schedules</button>
-            <p class="hint">Runs this input synchronously and under three seeded asynchronous orders. The final placement must agree.</p>
-            <table id="scheduleCompareTable" class="compare-table hidden" aria-label="Schedule comparison"></table>
-          </div>
-        </section>
-
-        <section class="control-section"><h2><span class="step" aria-hidden="true">2</span>Graph</h2>
-          <label>Graph family<select id="family"><option value="path">Path</option><option value="cycle">Cycle</option><option value="star">Star</option><option value="complete">Complete</option><option value="tree">Balanced tree</option><option value="grid">Grid</option><option value="random">Random connected</option><option value="random_tree">Random tree</option></select></label>
-          <div class="two-col"><label>Nodes<input id="nodes" type="number" min="1" max="10000" value="26" inputmode="numeric"></label><label id="gridColumnsWrap" class="hidden">Grid columns<input id="gridColumns" type="number" min="1" max="10000" value="5"></label><label id="treeBranchingWrap" class="hidden">Tree branching<input id="treeBranching" type="number" min="2" max="16" value="2" inputmode="numeric"></label></div>
-        </section>
-
-        <section class="control-section"><h2><span class="step" aria-hidden="true">3</span>Agents</h2>
-          <label>Initial placement<select id="placement"><option value="rooted">Rooted at node 0</option><option value="groups">Seeded groups</option><option value="uniform">Seeded start nodes (CLI uniform:K)</option><option value="click">Click on graph</option><option value="dispersed">One agent per node (seeded)</option></select></label>
-          <p id="placementNote" class="hint hidden">Help by Scouts, P1Tree, RootedDisp and RootedAsync start every agent at node 0; only Drop and Freeze and GeneralDisp take scattered starts.</p><p id="electionNote" class="hint hidden">Leader election places one agent on every node, so the Agents box follows Nodes; fewer agents than nodes is not part of this algorithm. Choose One agent per node, or Rooted at node 0 to disperse with RootedDisp first. The round limit is raised to fit the schedule.</p>
-          <div class="two-col"><label>Agents<input id="agents" type="number" min="1" max="10000" value="5" inputmode="numeric"></label><label>Seed<input id="seed" type="number" min="0" max="4294967295" value="42" inputmode="numeric"></label></div>
-          <label id="labelsWrap" class="hidden">Labels<input id="labels" type="text" value="1, 3" inputmode="numeric" spellcheck="false" title="Two different whole numbers of at least 1"></label>
-          <p id="rendezvousNote" class="hint hidden">Rendezvous runs two agents from two different seeded nodes of a tree. Each knows only its own label.</p>
-          <label id="groupsWrap" class="hidden">Groups<input id="groups" type="number" min="1" max="10000" value="3" inputmode="numeric" title="Agents are dealt round-robin onto this many seeded nodes"></label>
-          <label id="startNodesWrap" class="hidden" title="Each agent starts on one of this many seeded nodes, as ccm run --placement uniform:K with the same seed">Start nodes<input id="startNodes" type="number" min="1" max="10000" value="3" inputmode="numeric"></label>
-          <p id="clickHint" class="help-note hidden">Click a node on the graph to add an agent, shift-click to remove one.</p>
-        </section>
-
-        <section class="control-section"><h2>GeneralDisp presets</h2>
-          <p class="help-note">Two or three groups that meet, merge and chase: the fixtures of the GeneralDisp tests.</p>
-          <div class="run-actions"><button id="presetTwoGroups" class="secondary" type="button">Two groups</button><button id="presetThreeGroups" class="secondary" type="button">Three groups</button></div>
-        </section>
-
-        <section class="control-section"><h2><span class="step" aria-hidden="true">4</span>Run &amp; trace</h2>
-          <label>Round limit<input id="roundLimit" type="number" min="1" max="1000000" value="500" inputmode="numeric"></label>
-          <label>Trace mode<select id="traceMode"><option value="off">Off — fastest</option><option value="full" selected>Full — playback</option><option value="bounded">Bounded — capped</option></select></label>
-          <div class="two-col"><label id="traceLimitWrap">Max records<input id="traceLimit" type="number" min="0" max="1000000" value="600"></label><label id="sampleEveryWrap" class="hidden">Sample every<input id="sampleEvery" type="number" min="1" max="1000000" value="4"></label></div>
-        </section>
-
-        <section class="control-section"><h2>Compare</h2>
-          <p class="help-note">Runs RootedDisp, RootedAsync, Drop and Freeze, Help by Scouts, P1Tree and GeneralDisp on the same graph, port labels and seed, with every agent at node 0. The preset is the 9-node star of the RootedDisp worked example.</p>
-          <div class="run-actions"><button id="compare" class="secondary" type="button">Compare on these inputs</button><button id="comparePreset" class="secondary" type="button">Star preset</button></div>
-        </section>
-
-        <section class="control-section"><h2>Saved runs</h2>
-          <div class="file-actions"><button id="export" class="secondary" type="button" disabled>Save run</button><label class="file-button secondary">Open saved run<input id="import" type="file" accept="application/json,.json"></label></div>
-        </section>
-        </div>
-
-        <div id="algosPane" class="tab-pane" role="tabpanel" aria-labelledby="tabAlgos" hidden>
-      <section class="control-section glossary"><h2>About the algorithms</h2>
-        <p class="glossary-intro">Each algorithm but the last disperses agents so that every node ends up holding at most one. They differ in how a node is chosen and who does the looking. Leader election starts where dispersion ends, one agent per node, and elects one of them.</p>
-        <details><summary>Drop and Freeze</summary><div><p>Runs in three phases per round. <b>Probe out:</b> the unsettled agents standing on a node fan out, one per distinct port, to look at a neighbour. <b>Probe back:</b> each returns carrying one bit — whether the node it saw was already occupied. <b>Move out:</b> if the current node is unoccupied one agent settles there and freezes, and the rest move on together through a port a probe reported empty. When no empty port is left the group backtracks along the port it first arrived by, so the walk is a DFS with the settled agents holding the tree.</p><p class="glossary-note"><b>Legacy baseline.</b> Preserves the behaviour of this repository's original implementation. Not a literal port of a published algorithm. <a href="https://github.com/drdebmath/CCMModel/blob/main/docs/algorithm-flowcharts.md#drop-and-freeze" target="_blank" rel="noopener noreferrer">Flowchart and code</a> · <a href="https://github.com/drdebmath/CCMModel/blob/main/docs/behavior-spec.md" target="_blank" rel="noopener noreferrer">behaviour spec</a></p></div></details>
-        <details><summary>Help by Scouts</summary><div><p>Also a DFS, but settled agents help. A settled agent whose node can spare it <b>vacates</b> and travels with the unsettled group as a scout, which lets several ports be probed in the same round instead of one at a time. Scouts later <b>retrace</b> the tree in post-order and drop back onto the nodes they own, so the dispersion still ends one agent per node.</p><p class="glossary-note"><b>Legacy baseline.</b> Preserves the behaviour of this repository's original implementation. Not a literal port of a published algorithm. <a href="https://github.com/drdebmath/CCMModel/blob/main/docs/algorithm-flowcharts.md#help-by-scouts" target="_blank" rel="noopener noreferrer">Flowchart and code</a> · <a href="https://github.com/drdebmath/CCMModel/blob/main/docs/behavior-spec.md" target="_blank" rel="noopener noreferrer">behaviour spec</a></p></div></details>
-        <details><summary>P1Tree</summary><div><p>Builds a <b>port-one tree</b>: a spanning tree in which every node has at least one incident tree edge carrying port 1 at one of its two ends. Each edge is classified by the pair of port numbers at its ends — <code>tp1</code>, <code>t11</code>, <code>t1q</code> or <code>tpq</code>, where <code>tpq</code> is the only kind with port 1 at neither end — and the DFS prefers them in the order <code>tp1 &gt; t11 ~ t1q &gt; tpq</code>. A node reached only through a <code>tpq</code> edge cannot keep it as its parent, so it is parked as <b>partiallyVisited</b> and waits; when the DFS later arrives from that node's port-1 neighbour, the tree edge is swapped for the port-1 one and the node becomes ordinary. Agents settle one per node as the DFS discovers them, which is the dispersion.</p><p><b>Parallel probe:</b> the scouts take a port each and step out together, then all return in the next round reporting what they found, so a neighbourhood search costs two rounds rather than two per port. The parent port is skipped. With fewer scouts than ports the assignment repeats.</p><p><b>Vacating:</b> a settled agent whose node can spare it travels with the head as a scout, which is what keeps enough scouts to probe in parallel once every agent has settled. A closing <b>retrace</b> walks the tree in post-order and puts each scout back on the node it owns.</p><p class="glossary-note">Implements Definition&nbsp;1, Algorithm&nbsp;2 (<code>DFS_P1Tree</code>), the parallel probe, vacating and retrace of Pattanayak, Kshemkalyani, Kumar, Molla and Sharma, <i>Optimal Dispersion Under Asynchrony</i> (arXiv:2507.01298). The scheduler here is synchronous, so these round counts are not the paper's O(k) epoch bound. <a href="https://github.com/drdebmath/CCMModel/blob/main/docs/algorithm-flowcharts.md#p1tree" target="_blank" rel="noopener noreferrer">Flowchart and code</a> · <a href="https://github.com/drdebmath/CCMModel/blob/main/docs/p1tree.md" target="_blank" rel="noopener noreferrer">implementation notes</a></p></div></details>
-        <details><summary>RootedDisp</summary><div><p>A depth-first search led by the agent with the <b>largest ID</b>; at each new node the smallest-ID explorer settles. Before every move the leader runs <b>Probe()</b>: the agents at its node each visit one neighbour, and a settler they find comes back with them as a <b>helper</b> and probes too, so the probers double each pass until one finds an unsettled neighbour or every port has been checked. The helpers then walk home through the port they came by, and the group moves forward to the unsettled node or back along its parent port. The run ends when the leader settles.</p><p>The line under the playback bar names each step's phase, the <code>Probe()</code> and pass it belongs to, and where the helpers are.</p><p class="glossary-note">Implements Section&nbsp;3 and Algorithm&nbsp;1 of Sudo, Shibata, Nakamura, Kim and Masuzawa, <i>Near-linear Time Dispersion of Mobile Agents</i> (arXiv:2310.04376v3): O(k&nbsp;log&nbsp;τ) steps. Rooted placement only. <a href="https://github.com/drdebmath/CCMModel/blob/main/docs/algorithm-flowcharts.md#rooteddisp" target="_blank" rel="noopener noreferrer">Flowchart and code</a> · <a href="https://github.com/drdebmath/CCMModel/blob/main/docs/rooted-disp.md" target="_blank" rel="noopener noreferrer">implementation notes</a></p></div></details>
-        <details><summary>Rendezvous</summary><div><p>Two agents with different <b>labels</b> start on different nodes of a tree and must stand on the same node in the same round; crossing each other inside an edge does not count. Each agent first explores the tree by a depth-first walk and returns, which takes 2(n&minus;1) rounds: one <b>block</b>. It then writes its label in binary, doubles every bit and appends <code>01</code> (5 becomes <code>11 00 11 01</code>), and spends one block per symbol: on a 1 it explores again, on a 0 it waits at its start node. Two labels give strings that differ before the shorter one ends, so in some block one agent waits while the other's walk passes through its node.</p><p>The panel under the playback bar shows each agent's string with the current block highlighted (<code>T</code> is the first tour) and whether it is exploring or waiting.</p><p class="glossary-note">Implements the tree algorithm of Dessmark, Fraigniaud, Kowalski and Pelc, <i>Deterministic Rendezvous in Graphs</i> (Algorithmica, 2006), with both agents starting in the same round: at most 2(n&minus;1)(1&nbsp;+&nbsp;|shorter string|) rounds, O(n&nbsp;log&nbsp;&lambda;). Trees only. <a href="https://github.com/drdebmath/CCMModel/blob/main/docs/algorithm-flowcharts.md#rendezvous" target="_blank" rel="noopener noreferrer">Flowchart and code</a> · <a href="https://github.com/drdebmath/CCMModel/blob/main/docs/rendezvous.md" target="_blank" rel="noopener noreferrer">implementation notes</a></p></div></details>
-        <details><summary>RootedAsync</summary><div><p>The same paper's asynchronous algorithm, <code>RootedAsync</code>, built on the P1Tree above but run <b>agent by agent</b>. Each agent sees only the agents at its own node, writes its own memory and at most one of theirs, and moves along one port per cycle. A probe's answer comes from rules R1 to R3c: a scout that finds nobody home walks to the node's port-1 neighbour, and once more if needed, then the group recognises a vacated node from what its own members remember. The simulator checks every such answer against the truth and stops on any disagreement.</p><p>Pick the <b>Schedule</b> under the algorithm menu. <b>Synchronous</b> runs every agent once per round. <b>Asynchronous</b>, the paper's own setting, runs the agents in a random order drawn from the seed. An agent looks at its node and only later writes and moves, so others act in between: it may act on what it saw a while ago, agents overtake each other, and a scout can sit on an edge, seen at neither end. Time is then counted in <b>epochs</b>, the shortest intervals in which every agent completes a cycle. The final placement is the same either way.</p><p class="glossary-note">Implements Algorithms 2 to 6 of Pattanayak, Kshemkalyani, Kumar, Molla and Sharma, <i>Optimal Dispersion Under Asynchrony</i> (arXiv:2507.01298), with eleven repairs to the pseudocode, two of them found by the simulator's own check. <a href="https://github.com/Mr-Wide/CCMModel/blob/Mr-Wide-P1tree/docs/2507.01298-optimal-dispersion-under-asynchrony/gap-and-trace-note.md" target="_blank" rel="noopener noreferrer">Gap and trace note</a></p></div></details>
-        <details><summary>GeneralDisp</summary><div><p>Agents may start on <b>any nodes</b>. Every group of co-located agents, labelled <code>level:leader</code>, runs its own HEO-DFS in units of twelve one-step <b>slots</b>. When groups meet, the weaker leader becomes a <b>zombie</b> that chases the stronger group until its leader settles it; a weaker group's settlers are taken over, and a leader meeting a zombie of its own level rises a level. Probing counts a node as visited only if its settler belongs to the probing leader's group.</p><p>Agents are coloured by role (settler, helper, active or waiting leader, weak or strong zombie) with a ring in their group's colour; the line under the playback bar gives the slot, the unit and the group changes of each step. Use <b>Seeded groups</b> or <b>Click on graph</b> for scattered starts, or a GeneralDisp preset.</p><p class="glossary-note">Implements Section&nbsp;4 and Algorithms&nbsp;2–5 of Sudo, Shibata, Nakamura, Kim and Masuzawa, <i>Near-linear Time Dispersion of Mobile Agents</i> (arXiv:2310.04376v3): O(k&nbsp;log&nbsp;k&nbsp;·&nbsp;log&nbsp;τ) steps from any placement.</p></div></details>
-        <details><summary>Leader election</summary><div><p>Not a dispersion: the agents already stand one per node, each with an ID from 1 to n, and must agree on a <b>leader</b>, the smallest ID. They simulate message passing. Every ID is written in the same number of bits, and time is cut into <b>blocks</b> of 2Δ rounds, one per bit, read from the left. In a block, an agent whose bit is 1 <b>visits</b> its neighbours one port at a time, out and back; an agent whose bit is 0 stays home. Two neighbours have different IDs, so in some block one visits while the other waits, and they swap the smallest ID each has seen. Every agent's new minimum takes effect when the <b>simulated round</b>, all b blocks, ends. After n&nbsp;−&nbsp;1 simulated rounds every agent knows ID&nbsp;1, and ID&nbsp;1 knows it is the leader.</p><p>Each node shows the smallest ID its agent has seen, with the agent's ID above; a <b>blue edge</b> is a visit that met the agent at home and carried a message, and the line under the playback bar gives the simulated round, block and port and who visits in that block. At the end the leader's node is ringed. Choose <b>One agent per node</b>, or <b>Rooted at node 0</b> to disperse with RootedDisp first.</p><p class="glossary-note">Implements Section&nbsp;2 (Lemma&nbsp;4, Theorem&nbsp;1) of Kshemkalyani, Kumar, Molla and Sharma, <i>Agent-based Leader Election, MST, and Beyond</i> (arXiv:2403.13716): exactly (n&nbsp;−&nbsp;1)·b·2Δ rounds with b&nbsp;=&nbsp;⌊log₂&nbsp;n⌋&nbsp;+&nbsp;1, O(log&nbsp;n) bits per agent. <a href="https://github.com/drdebmath/CCMModel/blob/main/docs/algorithm-flowcharts.md#leader-election" target="_blank" rel="noopener noreferrer">Flowchart and code</a> · <a href="https://github.com/drdebmath/CCMModel/blob/main/docs/leader-election.md" target="_blank" rel="noopener noreferrer">implementation notes</a></p></div></details>
-<p class="glossary-note">Ports are numbered from 0 here, so the paper's <b>port 1</b> is the port labelled <b>0</b> in the view above.</p>
-        <p class="glossary-note"><a href="https://github.com/drdebmath/CCMModel/tree/main/docs" target="_blank" rel="noopener noreferrer">All documentation</a>, including what each metric counts and what it does not.</p>
-      </section>
-        </div>
-      </div>
-
-      <div class="run-bar">
-        <div class="run-actions"><button id="run" class="primary" type="button">Run simulation</button><button id="cancel" class="secondary" type="button" disabled>Cancel</button></div>
-        <p id="message" class="message" role="status">Choose parameters, then run.</p>
-      </div>
-    </aside>
-
-    <main class="workspace">
-      <div class="workspace-head">
-        <div><p class="eyebrow">LIVE VIEW</p><h2 id="runTitle">Ready to simulate</h2></div>
-        <div class="metrics" aria-live="polite"><span><b id="rounds">—</b><small id="roundsUnit">rounds</small></span><span><b id="moves">—</b><small>moves</small></span><span><b id="probes">—</b><small>probes</small></span><span><b id="recordCount">—</b><small>records</small></span></div>
-      </div>
-
-      <div id="canvasWrap" class="canvas-wrap"><canvas id="networkCanvas" aria-label="Network visualization" tabindex="0"></canvas><div id="emptyState" class="empty-state"><span class="empty-icon">◌</span><h3>No execution loaded</h3><p>Run a simulation or open a saved run.</p></div><div id="tooltip" class="tooltip" hidden></div></div>
-
-      <div class="playback" aria-label="Playback controls">
-        <button id="prev" type="button" disabled aria-label="Previous frame">‹</button><button id="play" type="button" disabled aria-label="Play or pause">▶</button><button id="next" type="button" disabled aria-label="Next frame">›</button>
-        <input id="timeline" type="range" min="0" max="0" value="0" disabled aria-label="Playback timeline">
-        <span id="frameLabel">Frame 0 / 0</span>
-        <span id="probeInfo" class="probe-info" aria-live="polite"></span>
-        <label class="speed">Playback speed <output id="speedValue">240 ms</output><input id="speed" type="range" min="40" max="1000" step="20" value="240"></label>
-        <label class="skip-still" title="Play only the steps in which an agent moves, and the last step of each wait"><input id="skipStill" type="checkbox" checked> Skip still steps</label>
-      </div>
-
-      <p id="phaseLabel" class="phase-label" aria-live="polite"></p>
-      <div id="rendezvousPanel" class="rendezvous-panel hidden" aria-live="polite"></div>
-
-      <div class="view-bar">
-        <div class="legend"><span id="statusLegend" class="legend-group"><span><i class="dot settled"></i> settled</span><span><i class="dot waiting"></i> waiting / scout / helper</span><span><i class="dot unsettled"></i> unsettled</span><span><i class="dot home"></i> scout's home</span><span><i class="dot probing"></i> head probing</span></span><span id="generalLegend" class="legend-group hidden"><span><i class="dot" style="background:#39d3b4"></i> settler</span><span><i class="dot" style="background:#f6b44f"></i> helper</span><span><i class="dot" style="background:#ff7183"></i> active leader</span><span><i class="dot" style="background:#ffa66b"></i> waiting leader</span><span><i class="dot" style="background:#b69cf5"></i> weak zombie</span><span><i class="dot" style="background:#7c5cd6"></i> strong zombie</span><span>ring = group</span></span><span id="electionLegend" class="legend-group hidden"><span><i class="dot settled"></i> at home</span><span><i class="dot waiting"></i> visiting a neighbour</span><span><i class="dot home"></i> visitor's home</span><span><i class="edge-swatch"></i> visit that carried a message</span><span><i class="dot leader"></i> leader (last frame)</span><span>number in a node = smallest ID its agent has seen</span></span><span id="legendTip" class="legend-tip">Hover a node for details</span></div>
-        <div class="view-filters" role="group" aria-label="Display filters"><span class="view-filters-title">Show</span><label><input id="showEdges" type="checkbox" checked> Edges</label><label><input id="showPorts" type="checkbox" checked> Port labels</label><label><input id="showAgents" type="checkbox" checked> Agents</label><label><input id="showSettled" type="checkbox" checked> Settled</label><label><input id="showUnsettled" type="checkbox" checked> Unsettled</label><label><input id="showScout" type="checkbox" checked> Scouts / helpers / waiting</label></div>
-      </div>
-
-      <div id="comparePanel" class="results-scroll compare-panel hidden" aria-label="Algorithm comparison"><div id="compareTable" class="results-table"></div></div>
-    </main>
-  </div>
-  <div id="panelScrim" class="panel-scrim" aria-hidden="true"></div>
-  <footer>CCM Network Lab · <a href="https://github.com/drdebmath/CCMModel">source</a></footer>
   <script>
-    // Sidebar tabs work without the engine, so they live outside the WASM bootstrap.
+    // Theme before first paint: "system" (default), "light" or "dark".
     (() => {
-      const tabs = [...document.querySelectorAll('.panel-tab')];
-      const body = document.querySelector('.controls-body');
-      const select = (tab) => {
-        for (const t of tabs) {
-          const on = t === tab;
-          t.setAttribute('aria-selected', String(on));
-          t.tabIndex = on ? 0 : -1;
-          document.getElementById(t.getAttribute('aria-controls')).hidden = !on;
-        }
-        body.scrollTop = 0;
-      };
-      for (const tab of tabs) {
-        tab.addEventListener('click', () => select(tab));
-        tab.addEventListener('keydown', (event) => {
-          const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
-          if (!step) return;
-          const next = tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length];
-          select(next);
-          next.focus();
-        });
-      }
+      let t = "system";
+      try { t = localStorage.getItem("ccm-theme") || "system"; } catch {}
+      if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
     })();
   </script>
+  <link rel="stylesheet" href="web/kit/tokens.css">
+  <link rel="stylesheet" href="web/kit/chrome.css">
+  <link rel="stylesheet" href="web/ccm.css">
+</head>
+<body>
+  <div id="stage"><canvas id="canvas" aria-label="Network view: nodes, edges and agents" tabindex="0"></canvas></div>
+
+  <!-- Toolbar -->
+  <div id="toolbar" class="panel keep" role="toolbar" aria-label="Simulation controls">
+    <div class="brand"><span data-icon="logo" data-size="20"></span><span>CCM</span></div>
+    <select id="algorithm" aria-label="Algorithm" title="Algorithm"></select>
+    <button id="examples" class="btn" title="Ready-made setups and comparisons" aria-label="Examples" aria-haspopup="menu" aria-expanded="false" aria-controls="examples_menu"><span data-icon="list"></span><span class="label">Examples</span></button>
+    <div class="divider"></div>
+    <button id="play" class="btn primary" title="Play (Space)" aria-label="Play"><span data-icon="play"></span><span class="label">Play</span></button>
+    <button id="step_event" class="btn" title="Step one frame (→)" aria-label="Step one frame"><span data-icon="stepEvent"></span></button>
+    <button id="step_time" class="btn" title="Step one round (Shift + →)" aria-label="Step one round"><span data-icon="stepTime"></span></button>
+    <button id="reset" class="btn" title="Reset with the current settings (R)" aria-label="Reset"><span data-icon="reset"></span><span class="label">Reset</span></button>
+    <select id="playback" aria-label="Playback speed" title="Playback speed">
+      <option value="1">1×</option>
+      <option value="5">5×</option>
+      <option value="10" selected>10×</option>
+      <option value="20">20×</option>
+      <option value="100">100×</option>
+      <option value="max">Max</option>
+      <option value="turn:3000">Slow turns (3 s)</option>
+      <option value="turn:1000">Turns (1 s)</option>
+      <option value="turn:250">Fast turns</option>
+    </select>
+    <div class="divider"></div>
+    <button id="toggle_settings" class="btn" aria-pressed="true" title="Settings (S)" aria-label="Settings"><span data-icon="sliders"></span></button>
+    <div class="divider"></div>
+    <a id="docs_link" class="btn" href="docs.html" title="How it works: interactive flowcharts of every algorithm"><span data-icon="book"></span><span class="label">How it works</span></a>
+    <a id="dashboard_link" class="btn" href="dashboard.html" title="Dashboard: the cost of dispersion across agent counts and graph classes"><span data-icon="layers"></span><span class="label">Dashboard</span></a>
+  </div>
+
+  <!-- Settings -->
+  <section id="settings" class="panel" aria-label="Settings">
+    <div class="panel-head">
+      <h2>Settings</h2>
+      <span class="spacer"></span>
+      <span id="dirty" class="badge warn" hidden title="The run on screen still uses the old settings">Reset to apply</span>
+      <button id="close_settings" class="btn small sheet-close" type="button" title="Close settings" aria-label="Close settings"><span data-icon="close" data-size="15"></span></button>
+    </div>
+    <div id="settings_body" class="panel-body"></div>
+    <div class="panel-foot">
+      <span>Changes start a new run on Reset.</span>
+      <button id="defaults" class="btn small outline">Defaults</button>
+    </div>
+  </section>
+
+  <!-- HUD -->
+  <section id="hud" class="panel" aria-label="Run status" aria-live="polite">
+    <div class="hud-row"><span class="k" id="runTitle">Ready to simulate</span><span id="engineState" class="engine-state">Loading…</span></div>
+    <div class="hud-time"><span id="rounds">—</span> <small id="roundsUnit" class="unit">rounds</small></div>
+    <div class="progress" aria-hidden="true"><div id="hud_bar"></div></div>
+    <div class="hud-row hud-extra"><span class="k">Moves</span><span class="v" id="moves">—</span></div>
+    <div class="hud-row hud-extra"><span class="k">Port probes</span><span class="v" id="probes">—</span></div>
+    <div class="hud-row hud-extra"><span class="k">Trace records</span><span class="v" id="recordCount">—</span></div>
+    <div class="hud-row hud-extra"><span class="k">Settled · agents</span><span class="v" id="hud_agents">—</span></div>
+    <p id="message" class="message" role="status">Choose settings, then press Play.</p>
+    <div class="hud-actions"><button id="cancel" class="btn small outline" type="button" disabled>Cancel run</button></div>
+  </section>
+
+  <!-- Inspector -->
+  <section id="inspector" class="panel" hidden aria-label="Selected agent or node"></section>
+
+  <!-- View tools -->
+  <div id="tools" class="panel" role="toolbar" aria-label="View">
+    <button id="export" class="btn" title="Export and share" aria-label="Export and share" aria-haspopup="menu" aria-expanded="false" disabled><span data-icon="download"></span></button>
+    <button id="fullscreen" class="btn" title="Full screen (Shift + F)" aria-label="Full screen" aria-pressed="false"><span data-icon="fullscreen"></span></button>
+    <button id="theme" class="btn" title="Theme (T)" aria-label="Theme"><span data-icon="moon"></span></button>
+    <button id="help" class="btn" title="Help: keyboard shortcuts (?)" aria-label="Help: keyboard shortcuts"><span data-icon="help"></span></button>
+  </div>
+
+  <!-- Caption, rendezvous strings and legend stack bottom-left; the timeline runs along the bottom. -->
+  <div id="dock">
+  <div id="turn_caption" class="panel hidden" role="status" aria-live="polite">
+    <div class="cap-head" id="turnHead"></div>
+    <div class="cap-body" id="probeInfo"></div>
+    <div class="cap-body" id="phaseLabel"></div>
+  </div>
+  <div id="rendezvousPanel" class="panel hidden" aria-live="polite"></div>
+  <div id="legend" class="panel" aria-label="Legend">
+    <span id="statusLegend" class="legend-group">
+      <span class="item"><i class="dot s-done"></i>settled <span class="count" id="count_settled">0</span></span>
+      <span class="item"><i class="dot s-held"></i>waiting, scout or helper <span class="count" id="count_waiting">0</span></span>
+      <span class="item"><i class="dot s-idle"></i>unsettled <span class="count" id="count_unsettled">0</span></span>
+      <span class="item" id="legend_crash"><i class="dot dot-crash f-crash"></i>crashed <span class="count" id="count_crashed">0</span></span>
+      <span class="item" id="legend_byzantine"><i class="dot dot-byzantine f-byzantine"></i>Byzantine <span class="count" id="count_byzantine">0</span></span>
+      <span class="item"><i class="dot n-home"></i>scout's home</span>
+      <span class="item"><i class="mark mark-board"></i>whiteboard</span>
+      <span class="item"><i class="mark mark-edge-off"></i>edge absent this round</span>
+    </span>
+    <span id="generalLegend" class="legend-group hidden">
+      <span class="item"><i class="dot s-done"></i>settler</span>
+      <span class="item"><i class="dot s-held"></i>helper, waiting leader, zombie (dashed)</span>
+      <span class="item"><i class="dot s-idle"></i>active leader</span>
+      <span class="item">ring = group</span>
+    </span>
+    <span id="electionLegend" class="legend-group hidden">
+      <span class="item"><i class="dot s-done"></i>at home</span>
+      <span class="item"><i class="dot s-held"></i>visiting a neighbour</span>
+      <span class="item"><i class="dot n-home"></i>visitor's home</span>
+      <span class="item"><i class="mark mark-edge-active"></i>visit that carried a message</span>
+      <span class="item">number in a node = smallest ID its agent has seen</span>
+    </span>
+    <span id="legendTip" class="item tip-line">Hover a node for details · click to inspect</span>
+  </div>
+
+  </div>
+  <div id="timeline" class="panel" aria-label="Timeline">
+    <button id="step_back" class="btn small" title="Back one frame (←)" aria-label="Back one frame"><span data-icon="stepBack"></span></button>
+    <input id="scrub" type="range" min="0" max="0" value="0" disabled aria-label="Timeline">
+    <span id="frameLabel" class="tl-label">Frame 0 / 0</span>
+  </div>
+
+  <!-- Comparison -->
+  <section id="comparePanel" class="panel hidden" aria-label="Algorithm comparison">
+    <div class="panel-head"><h2>Comparison</h2><span class="spacer"></span><button id="close_compare" class="btn small" type="button" title="Close" aria-label="Close comparison"><span data-icon="close" data-size="15"></span></button></div>
+    <div class="results-scroll"><div id="compareTable" class="results-table"></div><table id="scheduleCompareTable" class="results-table hidden" aria-label="Schedule comparison"></table></div>
+  </section>
+
+  <div id="tooltip" class="tooltip" hidden></div>
+  <div id="emptyState" class="empty-state"><span data-icon="logo" data-size="32"></span><h3>No execution loaded</h3><p>Press Play, or open a saved run.</p></div>
+
+  <div id="export_menu" class="panel menu" role="menu" hidden>
+    <button class="btn" role="menuitem" data-export="png"><span data-icon="image"></span>Image of the view (PNG)</button>
+    <button class="btn" role="menuitem" data-export="csv"><span data-icon="table"></span>Run data (CSV)</button>
+    <button class="btn" role="menuitem" data-export="link"><span data-icon="chain"></span>Copy link to this case</button>
+    <button class="btn" role="menuitem" data-export="embed"><span data-icon="code"></span>Embed in a web page…</button>
+    <button class="btn" role="menuitem" data-export="json"><span data-icon="download"></span>Save the run (JSON)</button>
+    <button class="btn" role="menuitem" data-export="open"><span data-icon="list"></span>Open a saved run…</button>
+  </div>
+  <input id="import" type="file" accept="application/json,.json" hidden>
+  <div id="examples_menu" class="panel menu" role="menu" aria-label="Examples" hidden></div>
+
+  <div id="tip" hidden></div>
+  <div id="toast" hidden role="status"></div>
+
+  <div id="loading" class="overlay plain">
+    <div class="panel dialog"><div class="loading"><span class="spinner"></span><span id="loading_text">Starting the Rust core…</span></div></div>
+  </div>
+
+  <!-- Keyboard shortcuts: written by web/kit/shell.js from the same table the key handler reads. -->
+  <div id="shortcuts" class="overlay" hidden></div>
+
+  <script type="module" src="web/app.js"></script>
   <script type="module">
-    // The manifest is fetched once here and the build id handed to main.js in
-    // its own import URL, so the main thread does not request it twice.
+    // The manifest is fetched once here and the build id handed to main.js in its own import URL, so the
+    // main thread does not request it twice.
     const engine = document.getElementById('engineState');
     const message = document.getElementById('message');
     try {
@@ -166,13 +172,14 @@
       if (!buildId) throw new Error('manifest has no build id');
       await import(`./main.js?v=${encodeURIComponent(buildId)}`);
     } catch (error) {
-      // An uncaught throw here left the page on "Checking WASM..." forever with
-      // the only trace in a console nobody is watching.
+      // An uncaught throw here left the page on "Loading…" forever with the only trace in a console
+      // nobody is watching.
       engine.textContent = 'Unavailable';
       engine.className = 'engine-state error';
-      message.textContent =
-        `The simulator could not start (${error.message}). Try reloading the page.`;
+      message.textContent = `The simulator could not start (${error.message}). Try reloading the page.`;
       message.className = 'message error';
+      document.getElementById('loading')?.setAttribute('hidden', '');
+      window.ccmFailed?.(error);
     }
   </script>
 </body>

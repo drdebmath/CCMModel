@@ -34,6 +34,33 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+  web-checks:
+    # The page layer: the vendored kit matches kit.json, every colour is a token, every script parses, and the
+    # simulator, its embed mode and its layouts work in headless Chrome.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Kit and tokens (static)
+        run: |
+          node scripts/kit-check.mjs
+          node scripts/tokens-check.mjs --static
+
+      - name: JavaScript parses
+        run: |
+          for f in main.js worker.js web/*.js scripts/*.mjs scripts/lib/*.mjs; do node --check "$f"; done
+
+      - name: Headless Chrome checks
+        run: |
+          node scripts/tokens-check.mjs
+          node scripts/ui-check.mjs
+          node scripts/embed-check.mjs
+          node scripts/responsive-check.mjs
+
   docs-are-current:
     # docs/algorithm-flowcharts.md and docs.html quote the code of the
     # functions they chart, so they go stale the moment one of them changes.

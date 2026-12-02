@@ -80,6 +80,7 @@ pub fn results_to_csv(results: &[RunResult]) -> String {
 
 /// Serializes rows as a JSON array without external dependencies.
 #[must_use]
+#[allow(clippy::too_many_lines)] // one flat serializer: splitting it would only scatter the field list
 pub fn results_to_json(results: &[RunResult]) -> String {
     let mut output = String::with_capacity(results.len() * 512 + 2);
     output.push('[');

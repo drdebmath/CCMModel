@@ -165,6 +165,23 @@ struct Walk<'g> {
     taken: Vec<bool>,
 }
 
+/// The state of a run after a round, for a caller that wants to replay it.
+/// [`simulate_observed`] hands one to its observer before the first round and
+/// after every round that changed something.
+#[derive(Clone, Copy, Debug)]
+pub struct RoundView<'a> {
+    /// Rounds executed so far; `0` for the start.
+    pub round: u64,
+    pub positions: &'a [NodeId],
+    pub settled: &'a [bool],
+    pub roles: &'a [Role],
+    /// Per node, only with whiteboards: `0` nothing written, `1` a claim
+    /// written by the settled agent standing there, `2` a claim bit with no
+    /// settled agent on the node, which only a Byzantine write leaves.
+    /// Empty without whiteboards.
+    pub boards: &'a [u8],
+}
+
 /// Runs the algorithm for at most `limit` rounds.
 ///
 /// # Errors
@@ -177,7 +194,26 @@ pub fn simulate<M: Metrics>(
     model: &ModelAssumptions,
     seed: u64,
     limit: u64,
+    metrics: M,
+) -> Result<(WalkResult, M), WalkError> {
+    simulate_observed(graph, starts, model, seed, limit, metrics, &mut |_| {})
+}
+
+/// [`simulate`], calling `observer` with the state before the first round and
+/// after each round, so a run can be replayed frame by frame. The observer
+/// cannot change the run: the result is the one `simulate` returns.
+///
+/// # Errors
+///
+/// As [`simulate`].
+pub fn simulate_observed<M: Metrics>(
+    graph: &PortGraph,
+    starts: &[NodeId],
+    model: &ModelAssumptions,
+    seed: u64,
+    limit: u64,
     mut metrics: M,
+    observer: &mut dyn FnMut(&RoundView<'_>),
 ) -> Result<(WalkResult, M), WalkError> {
     let nodes = graph.node_count();
     let agents = starts.len();
@@ -219,6 +255,7 @@ pub fn simulate<M: Metrics>(
 
     let mut crashed = 0;
     let mut rounds = 0;
+    walk.observe(0, observer);
     let termination = loop {
         if walk.finished() {
             break Termination::Completed;
@@ -245,9 +282,11 @@ pub fn simulate<M: Metrics>(
         }
         metrics.observe_state(walk.pending(), 0, walk.settled_count());
         if walk.finished() {
+            walk.observe(rounds, observer);
             break Termination::Completed;
         }
         walk.move_phase(rounds, &mut metrics);
+        walk.observe(rounds, observer);
     };
 
     let result = WalkResult {
@@ -279,6 +318,31 @@ pub fn simulate<M: Metrics>(
 impl Walk<'_> {
     fn nodes(&self) -> usize {
         self.graph.node_count()
+    }
+
+    /// Hands the state after `round` rounds to `observer`.
+    fn observe(&self, round: u64, observer: &mut dyn FnMut(&RoundView<'_>)) {
+        let boards: Vec<u8> = if self.model.node_memory.has_whiteboard() {
+            (0..self.nodes())
+                .map(|node| {
+                    let id = NodeId(u32::try_from(node).unwrap_or(u32::MAX));
+                    match (self.boards.read_bit(id, 0), self.taken[node]) {
+                        (Some(true), true) => 1,
+                        (Some(true), false) => 2,
+                        _ => 0,
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        observer(&RoundView {
+            round,
+            positions: &self.position,
+            settled: &self.settled,
+            roles: &self.role,
+            boards: &boards,
+        });
     }
 
     /// Honest agents that are still alive and not settled.

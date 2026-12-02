@@ -288,6 +288,288 @@ export class SimulationOutput {
     }
 }
 
+const WalkOutputFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_walkoutput_free(ptr >>> 0, 1));
+/**
+ * Every frame of one run, in dense arrays: frame `f`, agent `a` is entry
+ * `f * agents + a`; frame `f`, node `n` is `f * nodes + n`; frame `f`, drawn
+ * edge `e` is `f * edges + e`.
+ */
+export class WalkOutput {
+
+    static __wrap(ptr) {
+        ptr = ptr >>> 0;
+        const obj = Object.create(WalkOutput.prototype);
+        obj.__wbg_ptr = ptr;
+        WalkOutputFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        WalkOutputFinalization.unregister(this);
+        return ptr;
+    }
+
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_walkoutput_free(ptr, 0);
+    }
+    /**
+     * The ID each agent shows to the others, `-1` for none.
+     * @returns {Int32Array}
+     */
+    visible_ids() {
+        const ret = wasm.walkoutput_visible_ids(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    termination_code() {
+        const ret = wasm.walkoutput_termination_code(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    peak_whiteboard_bits() {
+        const ret = wasm.walkoutput_peak_whiteboard_bits(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    edges() {
+        const ret = wasm.walkoutput_edges(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {bigint}
+     */
+    moves() {
+        const ret = wasm.walkoutput_moves(this.__wbg_ptr);
+        return BigInt.asUintN(64, ret);
+    }
+    /**
+     * @returns {number}
+     */
+    nodes() {
+        const ret = wasm.walkoutput_nodes(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {Uint8Array}
+     */
+    roles() {
+        const ret = wasm.walkoutput_roles(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    agents() {
+        const ret = wasm.walkoutput_agents(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {Uint8Array}
+     */
+    boards() {
+        const ret = wasm.walkoutput_boards(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    frames() {
+        const ret = wasm.walkoutput_frames(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {bigint}
+     */
+    rounds() {
+        const ret = wasm.walkoutput_rounds(this.__wbg_ptr);
+        return BigInt.asUintN(64, ret);
+    }
+    /**
+     * @returns {number}
+     */
+    crashed() {
+        const ret = wasm.walkoutput_crashed(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {Uint8Array}
+     */
+    present() {
+        const ret = wasm.walkoutput_present(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    settled() {
+        const ret = wasm.walkoutput_settled(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {Uint8Array}
+     */
+    statuses() {
+        const ret = wasm.walkoutput_statuses(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    byzantine() {
+        const ret = wasm.walkoutput_byzantine(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {Uint32Array}
+     */
+    positions() {
+        const ret = wasm.walkoutput_positions(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Each frame's round number.
+     * @returns {Uint32Array}
+     */
+    rounds_at() {
+        const ret = wasm.walkoutput_rounds_at(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Whether frames in the middle of a very long run were dropped.
+     * @returns {boolean}
+     */
+    truncated() {
+        const ret = wasm.walkoutput_truncated(this.__wbg_ptr);
+        return ret !== 0;
+    }
+}
+
+const WalkSimulationFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_walksimulation_free(ptr >>> 0, 1));
+/**
+ * A `RandomWalkDisp` run, set up from the page's own graph.
+ */
+export class WalkSimulation {
+
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        WalkSimulationFinalization.unregister(this);
+        return ptr;
+    }
+
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_walksimulation_free(ptr, 0);
+    }
+    /**
+     * `0` none, `1` crash, `2` weak Byzantine, `3` strong Byzantine, with
+     * `count` faulty agents.
+     * @param {number} code
+     * @param {number} count
+     */
+    set_faults(code, count) {
+        wasm.walksimulation_set_faults(this.__wbg_ptr, code, count);
+    }
+    /**
+     * `0` static, `1` 1-interval connected, `2` periodic with `arg` rounds.
+     * @param {number} code
+     * @param {number} arg
+     */
+    set_dynamics(code, arg) {
+        wasm.walksimulation_set_dynamics(this.__wbg_ptr, code, arg);
+    }
+    /**
+     * A whiteboard of `bits` bits on every node; `0` for none.
+     * @param {number} bits
+     */
+    set_whiteboard(bits) {
+        wasm.walksimulation_set_whiteboard(this.__wbg_ptr, bits);
+    }
+    /**
+     * Whether more agents than nodes are allowed (axis `count: any`).
+     * @param {boolean} allow
+     */
+    set_allow_crowded(allow) {
+        wasm.walksimulation_set_allow_crowded(this.__wbg_ptr, allow);
+    }
+    /**
+     * `0` none, `1` local (face to face), `2` `hops` hops, `3` global.
+     * @param {number} code
+     * @param {number} hops
+     */
+    set_communication(code, hops) {
+        wasm.walksimulation_set_communication(this.__wbg_ptr, code, hops);
+    }
+    /**
+     * `edges` holds `[a, b, ...]` pairs. Undirected, each is an edge. Directed,
+     * each is an arc `a -> b` when `oriented` (a cycle) and two arcs
+     * otherwise, which is how the native generator reads a family that has no
+     * natural orientation.
+     *
+     * # Errors
+     *
+     * Returns a message for a malformed or invalid graph.
+     * @param {number} node_count
+     * @param {Uint32Array} edges
+     * @param {Uint32Array} starts
+     * @param {boolean} directed
+     * @param {boolean} oriented
+     * @param {bigint} seed
+     * @param {bigint} round_limit
+     */
+    constructor(node_count, edges, starts, directed, oriented, seed, round_limit) {
+        const ptr0 = passArray32ToWasm0(edges, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArray32ToWasm0(starts, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.walksimulation_new(node_count, ptr0, len0, ptr1, len1, directed, oriented, seed, round_limit);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0] >>> 0;
+        WalkSimulationFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * Runs once and returns every frame.
+     *
+     * # Errors
+     *
+     * Returns the algorithm's message when the assumptions are invalid or
+     * contradict the graph.
+     * @returns {WalkOutput}
+     */
+    run() {
+        const ret = wasm.walksimulation_run(this.__wbg_ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return WalkOutput.__wrap(ret[0]);
+    }
+    /**
+     * Agent IDs: `0` unique, `1` homonymous, `2` anonymous. Node IDs: `0`
+     * anonymous, `1` labelled.
+     * @param {number} agents
+     * @param {number} nodes
+     */
+    set_ids(agents, nodes) {
+        wasm.walksimulation_set_ids(this.__wbg_ptr, agents, nodes);
+    }
+}
+
 const WasmSimulationFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_wasmsimulation_free(ptr >>> 0, 1));

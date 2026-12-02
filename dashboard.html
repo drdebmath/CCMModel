@@ -1,21 +1,30 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Dispersion cost across agent counts and graph classes, ">
   <title>CCM Dispersion Dashboard</title>
+  <script>
+    // Theme before first paint: "system" (default), "light" or "dark".
+    (() => {
+      let t = "system";
+      try { t = localStorage.getItem("ccm-theme") || "system"; } catch {}
+      if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+    })();
+  </script>
+  <link rel="stylesheet" href="web/kit/tokens.css">
   <link rel="stylesheet" href="./app.css">
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><span class="brand-mark" aria-hidden="true">◈</span><span>CCM Dashboard</span><small>Cost sweep</small></div>
-    <div class="top-actions"><nav class="top-nav" aria-label="Pages"><a class="text-link" href="./index.html">Simulator</a><a class="text-link" href="./docs.html">Flowcharts</a><a class="text-link" href="https://github.com/drdebmath/CCMModel/tree/main/docs" target="_blank" rel="noopener noreferrer">Docs</a></nav><span id="engineState" class="engine-state" role="status">Loading…</span><button id="themeToggle" class="icon-button" type="button" aria-label="Switch theme">☀</button><button id="panelToggle" class="icon-button mobile-only" type="button" aria-label="Open controls">☰</button></div>
+    <div class="brand"><span class="brand-mark" data-icon="logo" data-size="20" aria-hidden="true"></span><span>CCM Dashboard</span><small>Cost sweep</small></div>
+    <div class="top-actions"><nav class="top-nav" aria-label="Pages"><a class="text-link" href="./index.html">Simulator</a><a class="text-link" href="./docs.html">Flowcharts</a><a class="text-link" href="https://github.com/drdebmath/CCMModel/tree/main/docs" target="_blank" rel="noopener noreferrer">Docs</a></nav><span id="engineState" class="engine-state" role="status">Loading…</span><button id="themeToggle" class="icon-button" type="button" aria-label="Theme"></button><button id="panelToggle" class="icon-button mobile-only" type="button" aria-label="Open controls"><span data-icon="sliders" data-size="18"></span></button></div>
   </header>
 
   <div class="app-shell">
     <aside id="controlPanel" class="controls" aria-label="Sweep controls">
-      <div class="panel-heading"><div><p class="eyebrow">EXPERIMENT</p><h1>Cost of dispersion</h1></div><button id="closePanel" class="icon-button mobile-only" type="button" aria-label="Close controls">×</button></div>
+      <div class="panel-heading"><div><p class="eyebrow">EXPERIMENT</p><h1>Cost of dispersion</h1></div><button id="closePanel" class="icon-button mobile-only" type="button" aria-label="Close controls"><span data-icon="close" data-size="15"></span></button></div>
 
       <div class="controls-body">
       <section class="control-section"><h2>Model</h2>
@@ -61,7 +70,7 @@
 
       <div id="chartWrap" class="canvas-wrap chart-wrap">
         <canvas id="chartCanvas" aria-label="Dispersion cost against number of agents, one line per graph class" tabindex="0"></canvas>
-        <div id="emptyState" class="empty-state"><span class="empty-icon">◌</span><h3>No results yet</h3><p>Run a sweep to plot the cost of dispersion against the number of agents.</p></div>
+        <div id="emptyState" class="empty-state"><span class="empty-icon" data-icon="logo" data-size="32" aria-hidden="true"></span><h3>No results yet</h3><p>Run a sweep to plot the cost of dispersion against the number of agents.</p></div>
       </div>
 
       <div id="chartLegend" class="chart-legend" aria-label="Graph classes"></div>
@@ -73,6 +82,7 @@
   </div>
   <div id="panelScrim" class="panel-scrim" aria-hidden="true"></div>
   <footer>CCM Network Lab · <a href="https://github.com/drdebmath/CCMModel">source</a></footer>
+  <script type="module" src="web/page.js"></script>
   <script type="module">
     const engine = document.getElementById('engineState');
     const message = document.getElementById('message');

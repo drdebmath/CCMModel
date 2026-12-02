@@ -12,9 +12,16 @@ pub const ROLE_NAMES: [&str; 6] = [
     "strong zombie",
 ];
 
-pub const ROLE_COLORS: [&str; 6] = [
-    "#39d3b4", "#f6b44f", "#ff7183", "#ffa66b", "#b69cf5", "#7c5cd6",
-];
+/// The fill of a role, from the state tokens: settlers are finished, helpers
+/// and waiting leaders are held, an active leader is working, and a zombie is
+/// held too (the page draws it dashed). The group is the ring, not the fill.
+pub fn role_fill(role: u8, tokens: &super::Theme) -> &str {
+    match role {
+        0 => &tokens.done,
+        2 => &tokens.idle,
+        _ => &tokens.held,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RoleChange {
@@ -95,10 +102,6 @@ impl Groups {
         }
         shown
     }
-}
-
-pub fn group_color(leader: u32) -> String {
-    format!("hsl({:.0} 75% 55%)", (f64::from(leader) * 137.5) % 360.0)
 }
 
 /// The slot and unit of the step that produced the frame at `step`.

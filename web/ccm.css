@@ -1,0 +1,107 @@
+/* The CCM Network Lab: only what this simulator adds to the kit (web/kit/tokens.css, chrome.css).
+ * Every colour is a token; nothing here writes one. */
+
+.hidden { display: none !important; }
+
+/* Examples menu hangs under the toolbar, not at the bottom right. */
+#examples_menu { right: auto; bottom: auto; top: calc(var(--top-h, 56px) + 6px); left: 12px; min-width: 300px; max-width: min(380px, calc(100vw - 16px)); max-height: calc(100vh - var(--top-h, 56px) - 18px); overflow-y: auto; }
+#examples_menu .menu-note { padding: 6px 10px 2px; color: var(--text-3); font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em; }
+#toolbar #algorithm { max-width: 190px; }
+.btn.small .label { display: none; }
+
+/* HUD */
+.engine-state { color: var(--text-2); font-size: 12px; }
+.engine-state.ready { color: var(--text-2); }
+.engine-state.error { color: var(--danger); font-weight: 600; }
+#runTitle { white-space: normal; overflow-wrap: anywhere; font-weight: 600; color: var(--text); }
+#hud > .hud-row:first-child { align-items: flex-start; }
+.hud-time .unit { font-size: 12px; font-weight: 500; color: var(--text-2); }
+.message { margin: 0; color: var(--text-2); font-size: 12px; line-height: 1.4; }
+.message.error { color: var(--danger); }
+.message.ok { color: var(--e-safe); }
+.hud-actions { display: flex; justify-content: flex-end; }
+
+/* Legend */
+.legend-group { display: contents; }
+#legend .tip-line { color: var(--text-3); white-space: normal; flex: 1 1 100%; min-width: 0; }
+.dot.s-done { background: var(--s-done); }
+.dot.s-held { background: var(--s-held); }
+.dot.s-idle { background: var(--s-idle); }
+.dot.s-moving { background: var(--s-moving); }
+.dot.n-home { background: var(--n-home); }
+.dot.f-crash { background: var(--f-crash); }
+.dot.f-byzantine { background: var(--f-byzantine); }
+.mark { display: inline-block; flex: none; width: 12px; height: 12px; box-sizing: border-box; }
+.mark-board { border: 1.5px solid var(--m-multiplicity); border-radius: 2px; }
+.mark-edge-off { height: 0; border-top: 2px dashed var(--e-neutral); align-self: center; }
+.mark-edge-active { height: 0; border-top: 3px solid var(--e-active); align-self: center; }
+
+/* Timeline */
+#timeline { z-index: 5; }
+#timeline #scrub:disabled { opacity: .4; }
+#turn_caption .cap-head { font-variant-numeric: tabular-nums; }
+#turn_caption .cap-body:empty { display: none; }
+
+/* Caption, rendezvous strings and legend stack bottom-left (the kit places each at the same corner, so they
+ * would sit on one another); the timeline runs along the bottom under them. */
+#dock { position: fixed; z-index: 5; left: 12px; bottom: 60px; width: min(680px, calc(100vw - 134px)); display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+#settings:not([hidden]) ~ #dock { left: 324px; width: min(680px, calc(100vw - 458px)); }
+#dock > .panel { position: static; width: auto; max-width: none; pointer-events: auto; }
+#dock > #rendezvousPanel { padding: 10px 14px; display: grid; gap: 6px; font-size: 13px; }
+#timeline { left: 12px; right: 118px; width: auto; transform: none; bottom: 12px; }
+#settings:not([hidden]) ~ #timeline { left: 324px; }
+/* The inspector sits under the toolbar (the toolbar is wider than the HUD column), and scrolls when long. */
+@media (min-width: 761px) { #inspector { top: calc(var(--top-h, 56px) + 8px); max-height: calc(100vh - var(--top-h, 56px) - 20px); } }
+@media (min-width: 761px) {
+  body:has(#inspector:not([hidden])) :is(#dock, #timeline) { width: auto; right: 520px; }
+}
+@media (max-height: 520px) {
+  #dock, #settings:not([hidden]) ~ #dock { bottom: 76px; width: auto; right: 214px; }
+  #timeline, #settings:not([hidden]) ~ #timeline { right: 200px; }
+}
+@media (max-width: 760px) {
+  #hud > :is(.message, .hud-actions) { grid-column: 1 / -1; }
+  #inspector { max-height: calc(100vh - var(--hud-bottom, 150px) - 80px); }
+  body:has(#inspector:not([hidden])) :is(#dock, #timeline) { display: none; }
+  #dock, #settings:not([hidden]) ~ #dock { left: 8px; right: 8px; width: auto; bottom: 112px; }
+  #timeline, #settings:not([hidden]) ~ #timeline { left: 8px; right: 8px; bottom: 64px; }
+}
+body.embed #dock { left: 8px; bottom: 8px; width: min(440px, calc(100vw - 16px)); }
+body.embed :is(#timeline, #comparePanel, #emptyState, #dirty) { display: none !important; }
+#rendezvousPanel .rv-head, #rendezvousPanel .rv-met { margin: 0; }
+#rendezvousPanel .rv-met { font-weight: 600; }
+.rv-agent { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.rv-name { min-width: 9.5em; font-weight: 600; }
+.rv-string { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; font-family: var(--mono); }
+.rv-gap { width: 6px; }
+.rv-sym { min-width: 1.4em; padding: 1px 3px; border-radius: 4px; text-align: center; border: 1px solid transparent; }
+.rv-sym.rv-tour { font-style: italic; }
+.rv-sym.current { border-color: currentColor; background: var(--accent-weak); font-weight: 700; }
+.rv-mode { font-size: 12px; padding: 1px 8px; border-radius: 999px; }
+.rv-exploring { background: var(--warn-weak); color: var(--warn-text); }
+.rv-waiting { background: var(--accent-weak); color: var(--accent); }
+
+/* Comparison */
+#comparePanel { top: calc(var(--top-h, 56px) + 12px); left: 50%; transform: translateX(-50%); width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 140px); display: flex; flex-direction: column; z-index: 8; }
+#settings:not([hidden]) ~ #comparePanel { left: calc(50% + 156px); width: min(720px, calc(100vw - 360px)); }
+.results-scroll { overflow: auto; padding: 0 10px 10px; }
+.results-table table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.results-table th, .results-table td { padding: 6px 10px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.results-table thead th { color: var(--text-2); font-weight: 600; font-size: 12px; }
+.results-table tbody th { text-align: left; font-weight: 600; }
+.results-table thead th:first-child { text-align: left; }
+.results-table td.capped { color: var(--warn-text); }
+.results-table tr.selected th, .results-table tr.selected td { background: var(--accent-weak); }
+.results-table .row-play { all: unset; cursor: pointer; padding: 2px 10px; border-radius: 6px; border: 1px solid var(--border-strong); }
+.results-table .row-play:hover { background: var(--surface-2); }
+.results-table .row-play:focus-visible { outline: 2px solid var(--accent); }
+
+/* Hover label over a node, and the empty state. */
+.tooltip { position: fixed; z-index: 15; pointer-events: none; padding: 8px 10px; border-radius: 8px; background: var(--surface-solid); border: 1px solid var(--border-strong); box-shadow: var(--shadow); font-size: 12px; line-height: 1.45; max-width: 240px; }
+.empty-state { position: fixed; inset: 0; z-index: 1; display: grid; place-content: center; justify-items: center; gap: 4px; text-align: center; pointer-events: none; color: var(--text-3); }
+.empty-state svg { color: var(--text-3); }
+.empty-state h3 { margin: 4px 0 0; font-size: 15px; color: var(--text-2); }
+.empty-state p { margin: 0; }
+
+/* The page without its engine. */
+body.failed #toolbar :is(#play, #step_event, #step_time, #reset) { opacity: .4; pointer-events: none; }

@@ -7,4 +7,8 @@ const suffix = token ? `?v=${encodeURIComponent(token)}` : '';
 globalThis.ccmBuildId = token;
 const module = await import(`./wasm/web/ccm_web.js${suffix}`);
 await module.default(`./wasm/web/ccm_web_bg.wasm${suffix}`);
+// The page (web/app.js) registers its hooks first, then hands every setting to
+// the module, so the application starts with the panel's values.
+await globalThis.ccmPage?.attach(module);
 module.start();
+globalThis.ccmPage?.started();

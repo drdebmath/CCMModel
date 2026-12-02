@@ -37,19 +37,10 @@ const FAMILIES: [(&str, &str, &str); 8] = [
     ("random_tree", "Random tree", "famRandomTree"),
 ];
 
-/// Categorical slots 1-7 of the reference palette, in fixed order.
-///
-/// Validated against this page's chart surfaces rather than assumed: all six
-/// checks pass in both modes (worst adjacent CVD dE 9.1 light / 8.4 dark,
-/// worst adjacent normal-vision dE 19.6 / 19.3). Three light-mode slots sit
-/// below 3:1 on the light surface, which obliges the relief rule — hence the
-/// legend and the table below the chart, both always present.
-const SERIES_LIGHT: [&str; 7] = [
-    "#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#4a3aa7",
-];
-const SERIES_DARK: [&str; 7] = [
-    "#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#008300", "#9085e9",
-];
+/// How many categorical series colours the chart cycles through: the kit's
+/// `--light-1` to `--light-7` tokens, in order. A series is also named by the
+/// legend and by the table under the chart, so colour is never its only mark.
+const SERIES_SLOTS: usize = 7;
 
 #[derive(Clone, Debug)]
 struct SweepConfig {
@@ -395,16 +386,12 @@ fn accept_results(state: &Rc<RefCell<DashState>>, rows: &JsValue) {
     render(state);
 }
 
-fn series_colors(document: &Document) -> [&'static str; 7] {
-    let dark = document
-        .document_element()
-        .and_then(|root| root.get_attribute("data-theme"))
-        .map_or(true, |theme| theme != "light");
-    if dark {
-        SERIES_DARK
-    } else {
-        SERIES_LIGHT
-    }
+/// The series colours in force now, read from the design tokens so they follow
+/// the theme.
+fn series_colors(document: &Document) -> Vec<String> {
+    (1..=SERIES_SLOTS)
+        .map(|n| css_var(document, &format!("--light-{n}"), "gray"))
+        .collect()
 }
 
 fn css_var(document: &Document, name: &str, fallback: &str) -> String {
@@ -474,10 +461,10 @@ fn render(state: &Rc<RefCell<DashState>>) {
     }
 
     let document = &app.document;
-    let grid = css_var(document, "--border", "#263653");
-    let muted = css_var(document, "--muted", "#91a0bb");
-    let text = css_var(document, "--text", "#e8eef9");
-    let surface = css_var(document, "--canvas", "#0e1628");
+    let grid = css_var(document, "--border-strong", "gray");
+    let muted = css_var(document, "--text-2", "gray");
+    let text = css_var(document, "--text", "gray");
+    let surface = css_var(document, "--canvas", "gray");
     let colors = series_colors(document);
 
     let counts = config.agent_counts();
@@ -563,7 +550,7 @@ fn render(state: &Rc<RefCell<DashState>>) {
     context.set_line_join("round");
     context.set_line_cap("round");
     for series in &app.series {
-        let color = colors[series.slot % colors.len()];
+        let color = colors[series.slot % colors.len()].as_str();
         context.set_stroke_style_str(color);
         context.set_line_width(2.0);
         context.begin_path();
@@ -606,7 +593,7 @@ fn render(state: &Rc<RefCell<DashState>>) {
                     x_of(point.agents) + 9.0,
                     y_of(point.value),
                     series.label.as_str(),
-                    colors[series.slot % colors.len()],
+                    colors[series.slot % colors.len()].as_str(),
                 ))
             })
             .collect();

@@ -21,6 +21,9 @@ use ccm_trace::{
 use std::fmt;
 use wasm_bindgen::prelude::*;
 
+mod walk;
+pub use walk::{WalkOutput, WalkSimulation};
+
 /// Algorithm selector shared by native and browser callers.
 #[wasm_bindgen]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
