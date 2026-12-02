@@ -105,6 +105,81 @@ impl GraphSpec {
     pub fn label(&self) -> String {
         self.family.label()
     }
+
+    /// Checks the node and edge budgets before anything is allocated, so a
+    /// request for a huge dense graph is refused rather than attempted.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GraphGenerationError::OverBudget`] when the graph would have
+    /// more than [`MAX_NODES`] nodes or [`MAX_EDGES`] edges.
+    pub fn check_budget(&self) -> Result<(), GraphGenerationError> {
+        if self.nodes > MAX_NODES {
+            return Err(GraphGenerationError::OverBudget {
+                family: self.family.label(),
+                resource: "nodes",
+                requested: self.nodes as u128,
+                limit: MAX_NODES as u128,
+            });
+        }
+        let edges = self.family.edge_bound(self.nodes);
+        if edges > u128::from(MAX_EDGES) {
+            return Err(GraphGenerationError::OverBudget {
+                family: self.family.label(),
+                resource: "edges",
+                requested: edges,
+                limit: u128::from(MAX_EDGES),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The most nodes a native graph may have.
+pub const MAX_NODES: usize = 1_000_000;
+
+/// The most edges a native graph may have. A dense family such as `Complete`
+/// reaches this at a few thousand nodes; the port tables of a graph at the
+/// limit hold about 20 million entries.
+pub const MAX_EDGES: u64 = 10_000_000;
+
+impl GraphFamily {
+    /// An upper bound on the number of edges of this family on `nodes` nodes,
+    /// computed without building anything. Parameters are used as given, so a
+    /// huge `extra_edges`, `max_degree` or partition is bounded by what a
+    /// simple graph on `nodes` nodes can hold.
+    #[must_use]
+    pub fn edge_bound(&self, nodes: usize) -> u128 {
+        let n = nodes as u128;
+        let simple = n * n.saturating_sub(1) / 2;
+        let tree = n.saturating_sub(1);
+        let bound = match self {
+            Self::Path
+            | Self::Star
+            | Self::Tree { .. }
+            | Self::RandomTree
+            | Self::BalancedTree { .. } => tree,
+            Self::Cycle => n,
+            Self::Complete => simple,
+            Self::Grid { .. } => 2 * n,
+            Self::RandomConnected { extra_edges } => tree.saturating_add(*extra_edges as u128),
+            Self::RandomBoundedDegree { max_degree } => {
+                (n * (*max_degree as u128).min(n.saturating_sub(1)) / 2).max(tree)
+            }
+            Self::Hypercube => {
+                if nodes.is_power_of_two() {
+                    n * u128::from(nodes.trailing_zeros()) / 2
+                } else {
+                    0
+                }
+            }
+            Self::Bipartite { left } => {
+                let left = left.unwrap_or(nodes / 2) as u128;
+                left.min(n) * n.saturating_sub(left)
+            }
+        };
+        bound.min(simple.max(tree))
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -123,6 +198,13 @@ pub enum GraphGenerationError {
     ExplicitPortsSize {
         expected: usize,
         actual: usize,
+    },
+    /// The graph would be bigger than the node or edge budget.
+    OverBudget {
+        family: String,
+        resource: &'static str,
+        requested: u128,
+        limit: u128,
     },
     Core(GraphError),
 }
@@ -177,6 +259,7 @@ pub fn generate_graph(
         return PortGraph::from_port_tables(tables.clone()).map_err(Into::into);
     }
 
+    spec.check_budget()?;
     let edges = family_edges(&spec.family, spec.nodes, seed)?;
     let mut adjacency = vec![Vec::new(); spec.nodes];
     for &(a, b) in &edges {
@@ -198,17 +281,20 @@ pub fn generate_graph(
         }
     }
 
+    // The port at each neighbour that leads back, by binary search over a
+    // sorted copy of its list: O(log deg) per edge instead of a scan.
+    let index = PortIndex::new(&adjacency);
     let mut ports = vec![Vec::<PortEdge>::new(); spec.nodes];
     for (source, neighbors) in adjacency.iter().enumerate() {
         let source_id = NodeId(source as u32);
+        ports[source].reserve(neighbors.len());
         for &neighbor in neighbors {
-            let remote = adjacency[neighbor.index()]
-                .iter()
-                .position(|candidate| *candidate == source_id)
+            let remote = index
+                .port_of(neighbor.index(), source_id)
                 .expect("undirected edge must have a reciprocal adjacency entry");
             ports[source].push(PortEdge {
                 neighbor,
-                remote_port: PortId(remote as u16),
+                remote_port: PortId(remote),
             });
         }
     }
@@ -242,6 +328,7 @@ pub fn generate_directed_graph(
     if assignment == PortAssignment::Explicit {
         return Err(GraphGenerationError::ExplicitDirectedPorts);
     }
+    spec.check_budget()?;
     let nodes = spec.nodes;
     let edges = family_edges(&spec.family, nodes, seed)?;
     let mut out_adjacency = vec![Vec::new(); nodes];
@@ -264,24 +351,28 @@ pub fn generate_directed_graph(
             _ => {}
         }
     }
-    let position = |list: &[NodeId], wanted: usize| {
-        list.iter()
-            .position(|candidate| candidate.index() == wanted)
-            .expect("every arc is listed at both of its ends")
-    };
+    let out_index = PortIndex::new(&out_adjacency);
+    let in_index = PortIndex::new(&in_adjacency);
     let mut out_tables = vec![Vec::<PortEdge>::new(); nodes];
     let mut in_tables = vec![Vec::<PortEdge>::new(); nodes];
     for source in 0..nodes {
+        let source_id = NodeId(source as u32);
         for &target in &out_adjacency[source] {
+            let port = in_index
+                .port_of(target.index(), source_id)
+                .expect("every arc is listed at both of its ends");
             out_tables[source].push(PortEdge {
                 neighbor: target,
-                remote_port: PortId(position(&in_adjacency[target.index()], source) as u16),
+                remote_port: PortId(port),
             });
         }
         for &origin in &in_adjacency[source] {
+            let port = out_index
+                .port_of(origin.index(), source_id)
+                .expect("every arc is listed at both of its ends");
             in_tables[source].push(PortEdge {
                 neighbor: origin,
-                remote_port: PortId(position(&out_adjacency[origin.index()], source) as u16),
+                remote_port: PortId(port),
             });
         }
     }
@@ -303,6 +394,39 @@ pub fn generate_graph_with_direction(
     match direction {
         EdgeDirection::Undirected => generate_graph(spec, assignment, seed),
         EdgeDirection::Directed => generate_directed_graph(spec, assignment, seed),
+    }
+}
+
+/// Per node, its neighbours sorted by node ID with the local port of each, so
+/// the port that leads to a given neighbour is found by binary search.
+struct PortIndex {
+    sorted: Vec<Vec<(u32, u16)>>,
+}
+
+impl PortIndex {
+    /// `adjacency[node]` lists the neighbours in port order.
+    fn new(adjacency: &[Vec<NodeId>]) -> Self {
+        let sorted = adjacency
+            .iter()
+            .map(|neighbors| {
+                let mut list: Vec<(u32, u16)> = neighbors
+                    .iter()
+                    .enumerate()
+                    .map(|(port, neighbor)| (neighbor.0, port as u16))
+                    .collect();
+                list.sort_unstable();
+                list
+            })
+            .collect();
+        Self { sorted }
+    }
+
+    /// The local port of `node` that leads to `neighbor`.
+    fn port_of(&self, node: usize, neighbor: NodeId) -> Option<u16> {
+        let list = &self.sorted[node];
+        list.binary_search_by_key(&neighbor.0, |&(id, _)| id)
+            .ok()
+            .map(|at| list[at].1)
     }
 }
 
@@ -951,5 +1075,97 @@ mod tests {
         )
         .unwrap();
         assert!(!undirected.is_directed());
+    }
+
+    #[test]
+    fn dense_requests_are_refused_before_anything_is_allocated() {
+        // A complete graph on a million nodes has 5 * 10^11 edges: refused
+        // with an error, not attempted.
+        let huge = spec(GraphFamily::Complete, 1_000_000);
+        assert!(matches!(
+            generate_graph(&huge, PortAssignment::Canonical, 0),
+            Err(GraphGenerationError::OverBudget {
+                resource: "edges",
+                ..
+            })
+        ));
+        assert!(matches!(
+            generate_directed_graph(&huge, PortAssignment::Canonical, 0),
+            Err(GraphGenerationError::OverBudget { .. })
+        ));
+        assert!(matches!(
+            generate_graph(
+                &spec(GraphFamily::Path, MAX_NODES + 1),
+                PortAssignment::Canonical,
+                0
+            ),
+            Err(GraphGenerationError::OverBudget {
+                resource: "nodes",
+                ..
+            })
+        ));
+        // Parameters cannot dodge the guard either.
+        for family in [
+            GraphFamily::Bipartite { left: Some(50_000) },
+            GraphFamily::RandomConnected {
+                extra_edges: usize::MAX,
+            },
+            GraphFamily::RandomBoundedDegree {
+                max_degree: usize::MAX,
+            },
+        ] {
+            assert!(
+                matches!(
+                    generate_graph(&spec(family.clone(), 100_000), PortAssignment::Random, 1),
+                    Err(GraphGenerationError::OverBudget { .. })
+                ),
+                "{family:?}"
+            );
+        }
+        // Sparse graphs of the same size are fine, and the bound is tight for
+        // the dense ones just under the limit.
+        assert!(spec(GraphFamily::Path, 50_000).check_budget().is_ok());
+        assert!(spec(GraphFamily::Complete, 4_000).check_budget().is_ok());
+        assert!(spec(GraphFamily::Complete, 4_700).check_budget().is_err());
+        assert_eq!(GraphFamily::Complete.edge_bound(10), 45);
+        assert_eq!(GraphFamily::Bipartite { left: None }.edge_bound(10), 25);
+        assert_eq!(GraphFamily::Hypercube.edge_bound(8), 12);
+        assert_eq!(GraphFamily::Hypercube.edge_bound(7), 0);
+    }
+
+    #[test]
+    fn reciprocal_ports_stay_exact_under_every_assignment() {
+        for assignment in [
+            PortAssignment::Canonical,
+            PortAssignment::Random,
+            PortAssignment::Adversarial,
+        ] {
+            for family in [
+                GraphFamily::Complete,
+                GraphFamily::Grid { columns: 4 },
+                GraphFamily::RandomConnected { extra_edges: 20 },
+                GraphFamily::Star,
+            ] {
+                for direction in [EdgeDirection::Undirected, EdgeDirection::Directed] {
+                    let graph = generate_graph_with_direction(
+                        &spec(family.clone(), 24),
+                        assignment,
+                        7,
+                        direction,
+                    )
+                    .unwrap();
+                    graph.validate().unwrap();
+                }
+            }
+        }
+        // A dense graph that the old per-edge linear search made quadratic in
+        // the degree builds at once.
+        let graph = generate_graph(
+            &spec(GraphFamily::Complete, 1_500),
+            PortAssignment::Random,
+            3,
+        )
+        .unwrap();
+        assert_eq!(graph.edge_count(), 1_500 * 1_499 / 2);
     }
 }

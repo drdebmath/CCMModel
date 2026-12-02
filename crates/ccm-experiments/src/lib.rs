@@ -15,13 +15,14 @@ mod transitions;
 pub use csv::{results_to_csv, results_to_json, CSV_HEADER};
 pub use graphs::{
     generate_directed_graph, generate_graph, generate_graph_with_direction, GraphFamily,
-    GraphGenerationError, GraphSpec,
+    GraphGenerationError, GraphSpec, MAX_EDGES, MAX_NODES,
 };
-pub use placements::{place_agents, PlacementError, PlacementSpec};
+pub use placements::{place_agents, PlacementError, PlacementSpec, MAX_AGENTS};
 pub use runner::{
     check_placement, default_round_limit, execute_many_parallel, execute_one,
-    leader_election_round_limit, prepare_run, requires_rooted_start, rooted_async_schedule,
-    BuiltinRunner, PreparedRun, RunError, RunRequest, RunResult, SimulationRunner,
+    leader_election_round_limit, preflight, prepare_run, requires_rooted_start,
+    rooted_async_schedule, BuiltinRunner, PreparedRun, RunError, RunRequest, RunResult,
+    SimulationRunner,
 };
 pub use sweep::{expand_sweep, run_sweep_parallel, SweepSpec};
 pub use transitions::{

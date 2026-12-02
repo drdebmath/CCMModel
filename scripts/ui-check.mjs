@@ -224,10 +224,45 @@ for (const [comm, text] of [["none", /see nobody/], ["global", /every agent/], [
   check(`communication "${comm}": the Look beat describes it`, text.test(said), said.slice(0, 80));
 }
 
-// A model the algorithm cannot run in is refused, with the reason on screen.
+// No communication and no whiteboard still runs: agents sense whether another agent shares their node.
 await go("?algorithm=random_walk&family=path&nodes=8&agents=4&comm=none&whiteboard=none");
 await sleep(600);
-check("a model the algorithm cannot run in is refused with its reason (no communication and no whiteboard)", /needs local communication or a whiteboard/.test(await js("document.getElementById('message').textContent")), await js("document.getElementById('message').textContent"));
+check("silent agents without a whiteboard still run (they sense occupancy)", /Completed/.test(await js("document.getElementById('message').textContent")), await js("document.getElementById('message').textContent"));
+// A model the algorithm cannot run in is refused, with the reason on screen.
+await go("?algorithm=random_walk&family=path&nodes=4&agents=9&comm=none&whiteboard=none&crowded=true");
+await sleep(600);
+check("a model the algorithm cannot run in is refused with its reason (crowded, silent, no whiteboard)", /communication or a whiteboard to count/.test(await js("document.getElementById('message').textContent")), await js("document.getElementById('message').textContent"));
+
+// The topology families match the CLI's: a perfect balanced tree, a configurable bipartite split.
+await go("?family=balanced_tree&nodes=14&agents=3&placement=rooted");
+await sleep(600);
+await click("#play");
+await sleep(400);
+check("a perfect balanced tree refuses an imperfect size, naming the sizes", /perfect balanced tree.*1, 3, 7, 15/i.test(await js("document.getElementById('message').textContent")), await js("document.getElementById('message').textContent"));
+await go("?family=balanced_tree&nodes=15&agents=3&placement=rooted");
+await click("#play");
+await until("ccm.state !== 'loading'", 5000);
+check("and builds at a perfect size", !/perfect balanced tree/i.test(await js("document.getElementById('message').textContent")), await js("document.getElementById('message').textContent"));
+await go("?family=bipartite&nodes=10&agents=3&placement=rooted&bipartiteLeft=3");
+await click("#play");
+await until("ccm.state !== 'loading'", 5000);
+check("a bipartite graph takes its left side from the panel", (await js("document.getElementById('set-bipartiteLeft') ? document.getElementById('set-bipartiteLeft').value : 'missing'")) === "3" && !/needs at least/.test(await js("document.getElementById('message').textContent")), await js("document.getElementById('message').textContent"));
+await go("?family=bipartite&nodes=10&agents=3&placement=rooted&bipartiteLeft=10");
+await click("#play");
+await sleep(500);
+check("a left side that leaves no right side is refused", /left side of a bipartite graph/.test(await js("document.getElementById('message').textContent")), await js("document.getElementById('message').textContent"));
+
+// A round limit the link chose is honoured, not raised to the walk's default.
+await go("?algorithm=random_walk&family=path&nodes=12&agents=6&placement=rooted&rounds=3");
+await click("#play");
+await until("ccm.state !== 'loading'", 5000);
+const chosen = await js("document.getElementById('set-roundLimit-n') ? document.getElementById('set-roundLimit-n').value : document.getElementById('set-roundLimit').value");
+check("an explicit round limit is kept for the random walk", String(chosen) === "3", String(chosen));
+await go("?algorithm=random_walk&family=path&nodes=12&agents=6&placement=rooted");
+await click("#play");
+await until("ccm.state !== 'loading'", 5000);
+const raised = await js("document.getElementById('set-roundLimit-n') ? document.getElementById('set-roundLimit-n').value : document.getElementById('set-roundLimit').value");
+check("an unset round limit is raised to fit the walk", Number(raised) > 500, String(raised));
 
 /* =============================================================== inspector */
 await go("?algorithm=random_walk&family=cycle&nodes=10&agents=5&whiteboard=bits&agentIds=unique&nodeIds=labelled");

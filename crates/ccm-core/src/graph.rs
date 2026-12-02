@@ -444,6 +444,19 @@ impl PortGraph {
             .map(|(port, edge)| (PortId(port as u16), edge))
     }
 
+    /// Whether every node can reach every other along the edges' direction
+    /// (for an undirected graph, plain connectivity).
+    #[must_use]
+    pub fn is_strongly_connected(&self) -> bool {
+        strongly_connected(self, None)
+    }
+
+    /// Whether the graph is connected when edge direction is ignored.
+    #[must_use]
+    pub fn is_weakly_connected(&self) -> bool {
+        weakly_connected(self, None)
+    }
+
     /// Checks ID validity and port consistency for every local port.
     ///
     /// For undirected graphs, every port must be exactly reciprocal. For
@@ -573,8 +586,10 @@ pub enum EdgeDynamics {
     Static,
     /// A fresh, seeded subset of edges is present each round, always including
     /// a spanning tree, so the present graph is connected in every round
-    /// (1-interval connectivity). For directed graphs the guarantee is weak
-    /// connectivity: every arc between a spanning-tree pair is kept.
+    /// (1-interval connectivity). For directed graphs the snapshot keeps an
+    /// out-arborescence from node 0 and an in-arborescence to node 0, so every
+    /// round is **strongly** connected, not just weakly: it needs a strongly
+    /// connected base graph ([`EdgeDynamics::validate_graph`]).
     OneIntervalConnected,
     /// Every edge disappears for exactly one round in each window of `period`
     /// rounds, at a seeded phase of its own. `period` must be at least 2.
@@ -612,6 +627,21 @@ impl EdgeDynamics {
         }
     }
 
+    /// Checks the dynamics against the graph they run on: `1-interval`
+    /// promises a connected snapshot every round, which only a connected base
+    /// graph (strongly connected, when directed) can give.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::InvalidConfiguration::NotStronglyConnected`] for
+    /// `1-interval` on a base graph that is not connected.
+    pub fn validate_graph(self, graph: &PortGraph) -> Result<(), crate::InvalidConfiguration> {
+        if self == Self::OneIntervalConnected && !graph.is_strongly_connected() {
+            return Err(crate::InvalidConfiguration::NotStronglyConnected);
+        }
+        Ok(())
+    }
+
     /// The edges present in `round`, as a flag per outgoing port slot (see
     /// [`PortGraph::port_slot`]). The result depends only on the graph, the
     /// `seed` and the `round`, so any run is reproducible.
@@ -628,6 +658,13 @@ impl EdgeDynamics {
                     let decision = if directed { slot as u64 } else { key };
                     let phase = mix(seed, 0x5045_5249, decision) % period;
                     present[slot] = (round + phase) % period != 0;
+                });
+            }
+            Self::OneIntervalConnected if directed => {
+                let core = strong_core(graph, seed, round);
+                for_each_slot(graph, |slot, _| {
+                    present[slot] = core.as_ref().map_or(true, |core| core[slot])
+                        || mix(seed, round ^ 0x4F4E_4543, slot as u64) & 1 == 1;
                 });
             }
             Self::OneIntervalConnected => {
@@ -699,23 +736,137 @@ impl Snapshot<'_> {
 
     /// Whether the present edges connect every node, ignoring direction.
     #[must_use]
-    pub fn is_connected(&self) -> bool {
-        let nodes = self.graph.node_count();
-        if nodes <= 1 {
-            return true;
+    pub fn is_weakly_connected(&self) -> bool {
+        weakly_connected(self.graph, Some(&self.present))
+    }
+
+    /// Whether every node can reach every other along the present edges, in
+    /// their direction. This is what `1-interval` promises on a directed graph.
+    #[must_use]
+    pub fn is_strongly_connected(&self) -> bool {
+        strongly_connected(self.graph, Some(&self.present))
+    }
+}
+
+fn slot_present(present: Option<&[bool]>, slot: usize) -> bool {
+    present.map_or(true, |flags| flags[slot])
+}
+
+fn weakly_connected(graph: &PortGraph, present: Option<&[bool]>) -> bool {
+    let nodes = graph.node_count();
+    if nodes <= 1 {
+        return true;
+    }
+    let mut components = DisjointSets::new(nodes);
+    let mut joined = 1;
+    for source in 0..nodes {
+        let id = NodeId(u32::try_from(source).unwrap_or(u32::MAX));
+        for (port, edge) in graph.ports(id) {
+            let on = graph
+                .port_slot(id, port)
+                .is_some_and(|slot| slot_present(present, slot));
+            if on && components.union(source, edge.neighbor.index()) {
+                joined += 1;
+            }
         }
-        let mut components = DisjointSets::new(nodes);
-        let mut joined = 1;
-        for source in 0..nodes {
-            let id = NodeId(u32::try_from(source).unwrap_or(u32::MAX));
-            for (port, edge) in self.graph.ports(id) {
-                if self.is_present(id, port) && components.union(source, edge.neighbor.index()) {
-                    joined += 1;
+    }
+    joined == nodes
+}
+
+/// Whether every node is reached from node 0 along present arcs, followed
+/// forward or backward.
+fn reaches_all(graph: &PortGraph, present: Option<&[bool]>, forward: bool) -> bool {
+    let nodes = graph.node_count();
+    if nodes <= 1 {
+        return true;
+    }
+    let mut seen = vec![false; nodes];
+    seen[0] = true;
+    let mut reached = 1;
+    let mut queue = std::collections::VecDeque::from([NodeId(0)]);
+    while let Some(node) = queue.pop_front() {
+        let arcs: Vec<(NodeId, Option<usize>)> = if forward {
+            graph
+                .ports(node)
+                .map(|(port, edge)| (edge.neighbor, graph.port_slot(node, port)))
+                .collect()
+        } else {
+            graph
+                .in_ports(node)
+                .map(|(_, edge)| {
+                    (
+                        edge.neighbor,
+                        graph.port_slot(edge.neighbor, edge.remote_port),
+                    )
+                })
+                .collect()
+        };
+        for (other, slot) in arcs {
+            if slot.is_some_and(|slot| slot_present(present, slot)) && !seen[other.index()] {
+                seen[other.index()] = true;
+                reached += 1;
+                queue.push_back(other);
+            }
+        }
+    }
+    reached == nodes
+}
+
+fn strongly_connected(graph: &PortGraph, present: Option<&[bool]>) -> bool {
+    reaches_all(graph, present, true) && reaches_all(graph, present, false)
+}
+
+/// A seeded out-arborescence from node 0 and in-arborescence to node 0 over
+/// the arcs of `graph`, as a flag per outgoing slot. Their union strongly
+/// connects every node. `None` when the graph is not strongly connected, so no
+/// such pair of trees spans it.
+fn strong_core(graph: &PortGraph, seed: u64, round: u64) -> Option<Vec<bool>> {
+    let nodes = graph.node_count();
+    let mut keep = vec![false; graph.slot_count()];
+    if nodes <= 1 {
+        return Some(keep);
+    }
+    for forward in [true, false] {
+        let mut visited = vec![false; nodes];
+        visited[0] = true;
+        let mut reached = 1;
+        let mut queue = std::collections::VecDeque::from([NodeId(0)]);
+        while let Some(node) = queue.pop_front() {
+            // (priority, slot, node on the other end of the arc), lowest first.
+            let mut arcs: Vec<(u64, usize, NodeId)> = if forward {
+                graph
+                    .ports(node)
+                    .filter_map(|(port, edge)| {
+                        graph
+                            .port_slot(node, port)
+                            .map(|slot| (mix(seed, round, slot as u64), slot, edge.neighbor))
+                    })
+                    .collect()
+            } else {
+                graph
+                    .in_ports(node)
+                    .filter_map(|(_, edge)| {
+                        graph
+                            .port_slot(edge.neighbor, edge.remote_port)
+                            .map(|slot| (mix(seed, round, slot as u64), slot, edge.neighbor))
+                    })
+                    .collect()
+            };
+            arcs.sort_unstable();
+            for (_, slot, other) in arcs {
+                if !visited[other.index()] {
+                    visited[other.index()] = true;
+                    reached += 1;
+                    keep[slot] = true;
+                    queue.push_back(other);
                 }
             }
         }
-        joined == nodes
+        if reached != nodes {
+            return None;
+        }
     }
+    Some(keep)
 }
 
 /// Calls `visit(slot, pair_key)` for every outgoing slot, where `pair_key`
@@ -921,7 +1072,7 @@ mod tests {
         for round in 0..5 {
             let snapshot = EdgeDynamics::Static.snapshot(&graph, 3, round);
             assert_eq!(snapshot.present_slots(), graph.slot_count());
-            assert!(snapshot.is_connected());
+            assert!(snapshot.is_weakly_connected());
             assert_eq!(
                 snapshot.traverse(NodeId(0), PortId(0)),
                 graph.traverse(NodeId(0), PortId(0))
@@ -947,7 +1098,7 @@ mod tests {
         for seed in 0..4 {
             for round in 0..40 {
                 let snapshot = EdgeDynamics::OneIntervalConnected.snapshot(&graph, seed, round);
-                assert!(snapshot.is_connected(), "seed {seed} round {round}");
+                assert!(snapshot.is_weakly_connected(), "seed {seed} round {round}");
                 // An undirected edge is present from both of its ends.
                 for source in 0..nodes {
                     for (port, edge) in graph.ports(NodeId(source)) {
@@ -1070,12 +1221,86 @@ mod tests {
         .unwrap();
         for round in 0..30 {
             let snapshot = EdgeDynamics::OneIntervalConnected.snapshot(&graph, 2, round);
-            assert!(snapshot.is_connected(), "weakly connected in round {round}");
+            assert!(
+                snapshot.is_weakly_connected(),
+                "weakly connected in round {round}"
+            );
         }
         let periodic = EdgeDynamics::Periodic { period: 3 };
         let present: usize = (0..3)
             .map(|r| periodic.snapshot(&graph, 2, r).present_slots())
             .sum();
         assert_eq!(present, 3 * graph.slot_count() - graph.slot_count());
+    }
+
+    #[test]
+    fn directed_one_interval_stays_strongly_connected() {
+        // A directed 3-cycle: every arc is a bridge, so every arc must stay.
+        let cycle = PortGraph::from_directed_edges(
+            3,
+            &[
+                (NodeId(0), NodeId(1)),
+                (NodeId(1), NodeId(2)),
+                (NodeId(2), NodeId(0)),
+            ],
+        )
+        .unwrap();
+        assert!(cycle.is_strongly_connected());
+        assert!(EdgeDynamics::OneIntervalConnected
+            .validate_graph(&cycle)
+            .is_ok());
+        for round in 0..200 {
+            let snapshot = EdgeDynamics::OneIntervalConnected.snapshot(&cycle, 42, round);
+            assert!(snapshot.is_strongly_connected(), "round {round}");
+            assert_eq!(snapshot.present_slots(), 3, "round {round}");
+        }
+        // A graph with chords: arcs vary, strong connectivity never breaks.
+        let chorded = PortGraph::from_directed_edges(
+            5,
+            &[
+                (NodeId(0), NodeId(1)),
+                (NodeId(1), NodeId(2)),
+                (NodeId(2), NodeId(3)),
+                (NodeId(3), NodeId(4)),
+                (NodeId(4), NodeId(0)),
+                (NodeId(0), NodeId(2)),
+                (NodeId(2), NodeId(0)),
+                (NodeId(1), NodeId(4)),
+                (NodeId(3), NodeId(1)),
+            ],
+        )
+        .unwrap();
+        let mut counts = std::collections::BTreeSet::new();
+        for seed in [0, 42, 7] {
+            for round in 0..200 {
+                let snapshot = EdgeDynamics::OneIntervalConnected.snapshot(&chorded, seed, round);
+                assert!(
+                    snapshot.is_strongly_connected(),
+                    "seed {seed} round {round}"
+                );
+                counts.insert(snapshot.present_slots());
+            }
+        }
+        assert!(counts.len() > 1, "the snapshots vary");
+    }
+
+    #[test]
+    fn weak_connectivity_is_not_strong_connectivity() {
+        // 0 -> 1 -> 2 is weakly but not strongly connected.
+        let path =
+            PortGraph::from_directed_edges(3, &[(NodeId(0), NodeId(1)), (NodeId(1), NodeId(2))])
+                .unwrap();
+        assert!(path.is_weakly_connected());
+        assert!(!path.is_strongly_connected());
+        assert_eq!(
+            EdgeDynamics::OneIntervalConnected.validate_graph(&path),
+            Err(crate::InvalidConfiguration::NotStronglyConnected)
+        );
+        assert!(EdgeDynamics::Static.validate_graph(&path).is_ok());
+        let undirected = PortGraph::from_undirected_edges(3, &[(NodeId(0), NodeId(1))]).unwrap();
+        assert!(!undirected.is_weakly_connected());
+        assert!(EdgeDynamics::OneIntervalConnected
+            .validate_graph(&undirected)
+            .is_err());
     }
 }

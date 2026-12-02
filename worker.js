@@ -67,7 +67,17 @@ self.onmessage = async ({ data }) => {
       for (let i = 0; i < data.jobs.length; i++) {
         const job = data.jobs[i];
         // A job may name its own algorithm; the schedule comparison does.
-        const algorithm = algorithmSelector(job.algorithm ?? data.algorithm);
+        const name = job.algorithm ?? data.algorithm;
+        if (name === 'random_walk') {
+          // RandomWalkDisp is not Drop-and-Freeze: it runs through its own
+          // engine, with replay off because a sweep keeps only the end state.
+          results.push(sweepWalk(job, i));
+          if ((i + 1) % 8 === 0 || i + 1 === data.jobs.length) {
+            self.postMessage({ type: 'sweep-progress', done: i + 1, total: data.jobs.length });
+          }
+          continue;
+        }
+        const algorithm = algorithmSelector(name);
         const simulation = new wasm.WasmSimulation(
           job.nodeCount, new Uint32Array(job.edges), new Uint32Array(job.starts),
           algorithm, wasm.TraceMode.Off, BigInt(job.roundLimit), 0, 1,
@@ -182,6 +192,43 @@ function runOne(name, data) {
 // RandomWalkDisp, the reference algorithm for the assumption axes. It has no
 // trace to decode: the engine reports every round's state in dense arrays,
 // which the page turns into frames.
+function applyModel(simulation, model) {
+  simulation.set_dynamics(model.dynamics ?? 0, model.period ?? 3);
+  simulation.set_faults(model.faults ?? 0, model.faultCount ?? 1);
+  simulation.set_communication(model.comm ?? 1, model.hops ?? 2);
+  simulation.set_whiteboard(model.whiteboard ?? 0);
+  simulation.set_ids(model.agentIds ?? 0, model.nodeIds ?? 0);
+  simulation.set_allow_crowded(Boolean(model.crowded));
+}
+
+// One point of a sweep under RandomWalkDisp: the end state and the totals, with
+// no frames kept.
+function sweepWalk(job, index) {
+  const model = job.model ?? {};
+  const simulation = new wasm.WalkSimulation(
+    job.nodeCount, new Uint32Array(job.edges), new Uint32Array(job.starts),
+    Boolean(model.directed), Boolean(model.oriented), BigInt(job.seed ?? index), BigInt(job.roundLimit),
+  );
+  try {
+    applyModel(simulation, model);
+    simulation.set_replay(false);
+    const output = simulation.run();
+    try {
+      return {
+        rounds: Number(output.rounds()),
+        moves: Number(output.moves()),
+        probes: 0,
+        completed: output.termination_code() === 0,
+        positions: output.positions(),
+      };
+    } finally {
+      output.free();
+    }
+  } finally {
+    simulation.free();
+  }
+}
+
 function runWalk(data) {
   const model = data.model ?? {};
   const simulation = new wasm.WalkSimulation(
@@ -189,12 +236,7 @@ function runWalk(data) {
     Boolean(model.directed), Boolean(model.oriented), BigInt(data.scheduleSeed ?? 0), BigInt(data.roundLimit),
   );
   try {
-    simulation.set_dynamics(model.dynamics ?? 0, model.period ?? 3);
-    simulation.set_faults(model.faults ?? 0, model.faultCount ?? 1);
-    simulation.set_communication(model.comm ?? 1, model.hops ?? 2);
-    simulation.set_whiteboard(model.whiteboard ?? 0);
-    simulation.set_ids(model.agentIds ?? 0, model.nodeIds ?? 0);
-    simulation.set_allow_crowded(Boolean(model.crowded));
+    applyModel(simulation, model);
     const output = simulation.run();
     try {
       const frames = output.frames();

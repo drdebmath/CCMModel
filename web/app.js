@@ -78,8 +78,12 @@ function push(key, value, force = false) {
   sent[key] = text;
   wasm.on_setting(key, text);
 }
+/** A round limit the user or a link chose is theirs: the engine raises only a default (see `prepare`). */
+let roundLimitChosen = "roundLimit" in (link.settings ?? {});
+function pushRoundLimitChosen(force = false) { push("roundLimitChosen", roundLimitChosen, force); }
 function pushAll(force = false) {
   push("algorithm", algorithm, force);
+  pushRoundLimitChosen(force);
   push("speed", $("playback").value, force);
   for (const s of SETTINGS) if (s.kind !== "fixed") push(s.key, settings.values[s.key], force);
 }
@@ -108,6 +112,7 @@ function markDirty(on = true) {
 
 function onSettingChange(key) {
   if (muted) return;
+  if (key === "roundLimit") { roundLimitChosen = true; pushRoundLimitChosen(); }
   if (key === "nodes" || key === null || key === "placement") applyLocks();
   else push(key, settings.values[key]);
   if (!LIVE.has(key)) markDirty();
@@ -162,7 +167,7 @@ algorithmSelect.addEventListener("change", () => {
   markDirty();
 });
 
-$("defaults").addEventListener("click", () => { settings.reset(); toast("Settings back to their defaults"); });
+$("defaults").addEventListener("click", () => { roundLimitChosen = false; settings.reset(); toast("Settings back to their defaults"); });
 
 /* ---------------------------------------------------------------- the speed */
 if (link.speed) {

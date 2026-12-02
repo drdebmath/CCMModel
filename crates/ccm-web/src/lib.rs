@@ -27,6 +27,7 @@ use web_sys::{
 const STALE_PAGE: &str = "This site was updated after the page was opened, so playback would be incomplete. Reload the page (Ctrl+F5) and run again.";
 
 const MAX_IMPORT_EDGES: usize = 200_000;
+const MAX_IMPORT_AGENTS: usize = 10_000;
 const MAX_IMPORT_FRAMES: usize = 1_000_002;
 const MAX_PORT_LABEL_EDGES: usize = 180;
 const MAX_PORT_LABEL_DEGREE: usize = 12;
@@ -62,6 +63,11 @@ const fn default_tree_branching() -> usize {
     2
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     pub algorithm: String,
@@ -80,6 +86,11 @@ pub struct Config {
     /// import cleanly under the same schema version.
     #[serde(rename = "treeBranching", default = "default_tree_branching")]
     pub tree_branching: usize,
+    /// Nodes on the left side of the complete bipartite graph; `0` splits the
+    /// nodes as evenly as possible, as the CLI's plain `bipartite` does.
+    /// Defaulted so exports from before the split was configurable import.
+    #[serde(rename = "bipartiteLeft", default, skip_serializing_if = "is_zero")]
+    pub bipartite_left: usize,
     #[serde(rename = "traceMode")]
     pub trace_mode: String,
     #[serde(rename = "maxTraceRecords")]
@@ -656,6 +667,93 @@ pub fn make_graph_full(
     tree_branching: usize,
     seed: u32,
 ) -> Graph {
+    make_graph_params(family, n, grid_columns, tree_branching, 0, seed)
+}
+
+/// The most edges the page materializes on the browser's main thread. The
+/// graph is drawn and kept in memory as a flat edge list, so a dense family on
+/// a few thousand nodes (a complete bipartite graph on 10,000 nodes has 25
+/// million edges) is refused before any edge is built.
+pub const MAX_BROWSER_EDGES: u128 = 200_000;
+
+/// An upper bound on the edges of `family` on `n` nodes, with no allocation.
+/// `bipartite_left` is the left side of a bipartite graph (`0`: even split).
+pub fn edge_bound(family: &str, n: usize, bipartite_left: usize) -> u128 {
+    let nodes = n as u128;
+    match family {
+        "complete" => nodes * nodes.saturating_sub(1) / 2,
+        "bipartite" => {
+            let left = bipartite_split(n, bipartite_left) as u128;
+            left * nodes.saturating_sub(left)
+        }
+        "hypercube" if n.is_power_of_two() => nodes * u128::from(n.trailing_zeros()) / 2,
+        "hypercube" => 0,
+        "random" => nodes * 3,
+        "cycle" => nodes,
+        "grid" => nodes * 2,
+        _ => nodes.saturating_sub(1),
+    }
+}
+
+/// The left side of a bipartite graph: `left`, or half the nodes when `0`.
+fn bipartite_split(n: usize, left: usize) -> usize {
+    if left == 0 {
+        n / 2
+    } else {
+        left.min(n)
+    }
+}
+
+/// Whether `n == 1 + b + b^2 + ... + b^h` for some `h >= 0`: the sizes of a
+/// perfect `b`-ary tree, as the native `balanced-tree` family requires.
+pub fn is_perfect_tree_size(n: usize, branching: usize) -> bool {
+    let mut total = 1_usize;
+    let mut level = 1_usize;
+    while total < n {
+        let Some(next) = level.checked_mul(branching) else {
+            return false;
+        };
+        level = next;
+        let Some(sum) = total.checked_add(level) else {
+            return false;
+        };
+        total = sum;
+    }
+    total == n
+}
+
+/// The first few perfect-tree sizes above one node, for a message.
+fn perfect_tree_sizes(branching: usize) -> String {
+    let mut sizes = Vec::new();
+    let (mut total, mut level) = (1_usize, 1_usize);
+    for _ in 0..5 {
+        level = level.saturating_mul(branching);
+        total = total.saturating_add(level);
+        sizes.push(total.to_string());
+    }
+    sizes.join(", ")
+}
+
+/// Like [`make_graph_full`], with the left side of a bipartite graph. A graph
+/// over [`MAX_BROWSER_EDGES`] comes back with no edges: callers refuse such a
+/// request first, with a message, and this is only the backstop.
+pub fn make_graph_params(
+    family: &str,
+    n: usize,
+    grid_columns: usize,
+    tree_branching: usize,
+    bipartite_left: usize,
+    seed: u32,
+) -> Graph {
+    if edge_bound(family, n, bipartite_left) > MAX_BROWSER_EDGES {
+        return Graph {
+            family: family.to_owned(),
+            node_count: n,
+            edges: Vec::new(),
+            grid_columns,
+            tree_branching,
+        };
+    }
     if family == "random" {
         let mut edges = Vec::new();
         let mut seen = BTreeSet::new();
@@ -747,9 +845,20 @@ pub fn make_graph_full(
             add((i - 1) / branching, i);
         }
     }
+    // The native `balanced-tree`: every internal node has `branching`
+    // children and every leaf the same depth, so only a perfect size builds.
+    if family == "balanced_tree" {
+        let branching = tree_branching.max(2);
+        if is_perfect_tree_size(n, branching) {
+            for i in 1..n {
+                add((i - 1) / branching, i);
+            }
+        }
+    }
     // As the native generators: the hypercube joins nodes whose numbers differ
     // in one bit (the node count must be a power of two, checked by the run);
-    // the complete bipartite graph has the first half of the nodes on one side.
+    // the complete bipartite graph has its first `left` nodes on one side (half
+    // of them unless a partition is given).
     if family == "hypercube" && n.is_power_of_two() {
         for i in 0..n {
             for bit in 0..n.trailing_zeros() {
@@ -761,8 +870,9 @@ pub fn make_graph_full(
         }
     }
     if family == "bipartite" {
-        for i in 0..n / 2 {
-            for j in n / 2..n {
+        let left = bipartite_split(n, bipartite_left);
+        for i in 0..left {
+            for j in left..n {
                 add(i, j);
             }
         }
@@ -1036,6 +1146,7 @@ fn read_config(document: &Document) -> Config {
         round_limit: number(document, "roundLimit", 500, 1, 1_000_000) as u64,
         grid_columns: number(document, "gridColumns", 5, 1, 10_000),
         tree_branching: number(document, "treeBranching", 2, 2, 16),
+        bipartite_left: number(document, "bipartiteLeft", 0, 0, 10_000),
         trace_mode: select_value(document, "traceMode"),
         max_trace_records: number(document, "traceLimit", 600, 0, 1_000_000),
         sample_every: number(document, "sampleEvery", 4, 1, 1_000_000),
@@ -1797,9 +1908,9 @@ fn unit_word(app: &AppState) -> &'static str {
 /// What the look beat says an agent sees, for the model's communication axis.
 fn look_sentence(model: &ModelConfig) -> String {
     match model.comm.as_str() {
-        "none" => "Agents see nobody; the whiteboard is all they have.".to_owned(),
+        "none" => "Agents see nobody, only whether another agent shares their node; a whiteboard adds a record every agent on the node can read.".to_owned(),
         "h-hop" => format!(
-            "Agents see every agent within {} hop{}.",
+            "Agents see every agent within {} hop{} over the edges present that round.",
             model.hops,
             if model.hops == 1 { "" } else { "s" }
         ),
@@ -1993,11 +2104,12 @@ fn preview(state: &Rc<RefCell<AppState>>) {
         return;
     }
     let config = read_config(&document);
-    let graph = make_graph_full(
+    let graph = make_graph_params(
         &config.family,
         config.node_count,
         config.grid_columns,
         config.tree_branching,
+        config.bipartite_left,
         config.seed,
     );
     {
@@ -2315,7 +2427,7 @@ fn layout_for(graph: &Graph, width: f64, height: f64) -> Vec<(f64, f64)> {
                 + (height - margin * 2.0) * (i / columns) as f64
                     / rows.saturating_sub(1).max(1) as f64;
         }
-    } else if graph.family == "tree" {
+    } else if graph.family == "tree" || graph.family == "balanced_tree" {
         points = tree_layout(graph, width, height, margin);
     } else if graph.family == "star" {
         // Hub at the centre, leaves on one ring.  A star's entire structure is
@@ -2996,8 +3108,12 @@ fn render(state: &Rc<RefCell<AppState>>) {
                 &context,
                 graph,
                 &points,
-                source,
-                model.hops as usize,
+                &scene::Look {
+                    from: source,
+                    hops: model.hops as usize,
+                    frame,
+                    model: &model,
+                },
                 radius,
                 &tokens,
             );
@@ -4107,9 +4223,55 @@ fn prepare(state: &Rc<RefCell<AppState>>, rooted: bool) -> Option<(Config, Graph
         clear_view(state);
         return None;
     }
-    if config.algorithm == "random_walk" {
-        // Random walks need about the graph's cover time; a lower limit would
-        // only cut the run short, as for rendezvous.
+    if config.family == "bipartite" && config.bipartite_left >= config.node_count {
+        say(
+            &document,
+            "The left side of a bipartite graph needs at least 1 node and must leave at least 1 \
+             for the right. Set it to 0 to split the nodes evenly.",
+            "error",
+        );
+        clear_view(state);
+        return None;
+    }
+    if config.family == "balanced_tree"
+        && !is_perfect_tree_size(config.node_count, config.tree_branching.max(2))
+    {
+        say(
+            &document,
+            &format!(
+                "A perfect balanced tree with branching {} needs 1 + {b} + {b}\u{b2} + \u{2026} nodes: 1, {}\u{2026} Choose one of those, or the Tree family for any size.",
+                config.tree_branching.max(2),
+                perfect_tree_sizes(config.tree_branching.max(2)),
+                b = config.tree_branching.max(2),
+            ),
+            "error",
+        );
+        clear_view(state);
+        return None;
+    }
+    // Before any edge is built on this thread: a dense family on many nodes
+    // is refused, not attempted.
+    let edges = edge_bound(&config.family, config.node_count, config.bipartite_left);
+    if edges > MAX_BROWSER_EDGES {
+        say(
+            &document,
+            &format!(
+                "A {} graph on {} nodes has {} edges; this page draws at most {}. Use fewer nodes.",
+                config.family.replace('_', " "),
+                config.node_count,
+                edges,
+                MAX_BROWSER_EDGES
+            ),
+            "error",
+        );
+        clear_view(state);
+        return None;
+    }
+    if config.algorithm == "random_walk" && !checked_setting("roundLimitChosen") {
+        // No limit was asked for, so pick one that fits: random walks need
+        // about the graph's cover time, and a lower default would only cut
+        // the run short. A limit the user or a link chose is theirs and is
+        // used as given, even when it ends the run early.
         let nodes = config.node_count as u64;
         let needed = (64 * nodes * nodes + 1000).min(1_000_000);
         if config.round_limit < needed {
@@ -4125,7 +4287,7 @@ fn prepare(state: &Rc<RefCell<AppState>>, rooted: bool) -> Option<(Config, Graph
         if !rendezvous_view::is_tree_family(&config.family) {
             say(
                 &document,
-                "Rendezvous runs on trees: choose Path, Star, Balanced tree or Random tree.",
+                "Rendezvous runs on trees: choose Path, Star, Tree, Perfect balanced tree or Random tree.",
                 "error",
             );
             return None;
@@ -4415,11 +4577,12 @@ fn accept_comparison(state: &Rc<RefCell<AppState>>, rows: Vec<ComparisonRow>) {
 
 /// The graph and starting nodes a configuration describes.
 fn prepared_input(config: &Config) -> (Graph, Vec<u32>) {
-    let graph = make_graph_full(
+    let graph = make_graph_params(
         &config.family,
         config.node_count,
         config.grid_columns,
         config.tree_branching,
+        config.bipartite_left,
         config.seed,
     );
     (graph, start_nodes(config))
@@ -4927,8 +5090,20 @@ fn validate_import(data: &ImportPayload) -> Result<(), String> {
         return Err("configuration and graph node counts differ".to_owned());
     }
     let agent_count = data.config.agent_count;
-    if agent_count == 0 || agent_count > node_count {
-        return Err("agent count must be between 1 and the node count".to_owned());
+    // A random-walk run that allowed more agents than nodes exports that many:
+    // it re-imports, as the page's own run does.
+    let crowded = data.config.algorithm == "random_walk" && data.config.model.crowded;
+    if agent_count == 0 || (agent_count > node_count && !crowded) {
+        return Err(
+            "agent count must be between 1 and the node count (more agents than nodes only for \
+             a random-walk run that allows it)"
+                .to_owned(),
+        );
+    }
+    if agent_count > MAX_IMPORT_AGENTS {
+        return Err(format!(
+            "agent count exceeds the {MAX_IMPORT_AGENTS}-agent display limit"
+        ));
     }
     if data.graph.edges.len() % 2 != 0 {
         return Err("edges must contain source/destination pairs".to_owned());
@@ -5460,7 +5635,8 @@ pub fn on_setting(key: &str, text: &str) {
         "speed" if state.borrow().timer.is_some() => start_timer(&state),
         "showEdges" | "showPorts" | "showAgents" | "showSettled" | "showUnsettled"
         | "showScout" => render(&state),
-        "placement" | "family" | "nodes" | "gridColumns" | "treeBranching" | "seed" => {
+        "placement" | "family" | "nodes" | "gridColumns" | "treeBranching" | "bipartiteLeft"
+        | "seed" => {
             if key == "placement" {
                 state.borrow_mut().starts.clear();
             }
@@ -5934,6 +6110,7 @@ mod tests {
             round_limit: 500,
             grid_columns: 5,
             tree_branching: 2,
+            bipartite_left: 0,
             trace_mode: "full".to_owned(),
             max_trace_records: 600,
             sample_every: 4,
@@ -6237,6 +6414,7 @@ mod tests {
             round_limit: 500,
             grid_columns: 4,
             tree_branching: 2,
+            bipartite_left: 0,
             trace_mode: "full".to_owned(),
             max_trace_records: 600,
             sample_every: 4,
@@ -6533,6 +6711,115 @@ mod tests {
         assert!(validate_import(&payload)
             .unwrap_err()
             .contains("dimensions"));
+    }
+
+    #[test]
+    fn a_crowded_random_walk_export_reimports_and_a_classic_one_does_not() {
+        let text = include_str!("../../../fixtures/browser_import_v1.json");
+        let mut payload: ImportPayload = serde_json::from_str(text).unwrap();
+        let nodes = payload.graph.node_count;
+        // More agents than nodes: refused for a classic run...
+        payload.config.agent_count = nodes + 2;
+        payload.starts = vec![0; nodes + 2];
+        payload.result.positions = vec![0; nodes + 2];
+        payload.result.statuses = vec![1; nodes + 2];
+        payload.result.homes = vec![-1; nodes + 2];
+        for frame in &mut payload.frames {
+            frame.positions = vec![0; nodes + 2];
+            frame.statuses = vec![1; nodes + 2];
+            frame.homes = vec![-1; nodes + 2];
+        }
+        assert!(validate_import(&payload)
+            .unwrap_err()
+            .contains("more agents than nodes only for"));
+        // ...and accepted for a random-walk run that allowed it.
+        payload.config.algorithm = "random_walk".to_owned();
+        payload.config.model.crowded = true;
+        assert_eq!(validate_import(&payload), Ok(()));
+        // Still not without the opt-in, and never zero agents.
+        payload.config.model.crowded = false;
+        assert!(validate_import(&payload).is_err());
+        payload.config.model.crowded = true;
+        payload.config.agent_count = 0;
+        assert!(validate_import(&payload).is_err());
+    }
+
+    #[test]
+    fn dense_graphs_are_refused_before_their_edges_are_built() {
+        // 10,000 bipartite nodes would be 25 million edges.
+        assert_eq!(edge_bound("bipartite", 10_000, 0), 25_000_000);
+        assert!(edge_bound("bipartite", 10_000, 0) > MAX_BROWSER_EDGES);
+        let refused = make_graph_params("bipartite", 10_000, 5, 2, 0, 42);
+        assert!(refused.edges.is_empty(), "no edge was materialized");
+        assert!(make_graph_params("complete", 5_000, 5, 2, 0, 1)
+            .edges
+            .is_empty());
+        // Within the budget, the same family builds.
+        let ok = make_graph_params("bipartite", 40, 5, 2, 0, 42);
+        assert_eq!(ok.edges.len() / 2, 20 * 20);
+        assert_eq!(make_graph("complete", 100, 5).edges.len() / 2, 4_950);
+        // Sparse families stay cheap at the largest size the page accepts.
+        for family in ["path", "cycle", "star", "tree", "balanced_tree", "random"] {
+            assert!(
+                edge_bound(family, 10_000, 0) <= MAX_BROWSER_EDGES,
+                "{family}"
+            );
+        }
+        assert_eq!(edge_bound("hypercube", 8, 0), 12);
+        assert_eq!(edge_bound("hypercube", 7, 0), 0);
+    }
+
+    #[test]
+    fn the_bipartite_split_is_configurable_like_the_native_family() {
+        // Even split by default (native `bipartite`): 5 + 5 is 25 edges.
+        assert_eq!(
+            make_graph_params("bipartite", 10, 5, 2, 0, 1).edges.len() / 2,
+            25
+        );
+        // `bipartite:3`: 3 + 7 is 21 edges, the left side being nodes 0..3.
+        let graph = make_graph_params("bipartite", 10, 5, 2, 3, 1);
+        assert_eq!(graph.edges.len() / 2, 21);
+        assert!(graph
+            .edges
+            .chunks_exact(2)
+            .all(|edge| edge[0] < 3 && edge[1] >= 3));
+        // Odd sizes split as native does: left = n / 2.
+        assert_eq!(
+            make_graph_params("bipartite", 7, 5, 2, 0, 1).edges.len() / 2,
+            3 * 4
+        );
+    }
+
+    #[test]
+    fn a_balanced_tree_must_be_perfect_like_the_native_family() {
+        // 1 + 2 + 4 + 8 = 15 is perfect for branching 2; 14 is not.
+        assert!(is_perfect_tree_size(15, 2));
+        assert!(!is_perfect_tree_size(14, 2));
+        assert!(is_perfect_tree_size(13, 3));
+        assert!(is_perfect_tree_size(1, 2));
+        // 2^64 - 1 is perfect (1 + 2 + ... + 2^63); one less is not, and the walk
+        // up to it must not overflow.
+        assert!(is_perfect_tree_size(usize::MAX, 2));
+        assert!(!is_perfect_tree_size(usize::MAX - 1, 2));
+        assert_eq!(
+            make_graph_params("balanced_tree", 15, 5, 2, 0, 1)
+                .edges
+                .len()
+                / 2,
+            14
+        );
+        assert!(
+            make_graph_params("balanced_tree", 14, 5, 2, 0, 1)
+                .edges
+                .is_empty(),
+            "an imperfect size builds nothing"
+        );
+        // `tree` still fills its last level partially, as native `tree:b`.
+        assert_eq!(
+            make_graph_params("tree", 14, 5, 2, 0, 1).edges.len() / 2,
+            13
+        );
+        assert_eq!(perfect_tree_sizes(2), "3, 7, 15, 31, 63");
     }
 
     #[test]

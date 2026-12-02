@@ -172,16 +172,50 @@ pub(crate) fn crossed_edges(before: Option<&Frame>, frame: &Frame) -> BTreeSet<(
     crossed
 }
 
-/// Nodes within `hops` of `from`, by a walk over the edges in either direction.
-pub(crate) fn within_hops(graph: &Graph, from: usize, hops: usize) -> Vec<usize> {
-    let mut neighbours = vec![Vec::new(); graph.node_count];
-    for edge in graph.edges.chunks_exact(2) {
+/// The edges an agent can use to look further, as outgoing arcs per node, for
+/// the round a frame leads into. `present` holds the frame's per-edge flags
+/// (bit 0: the edge's first arc is there; bit 1: its reverse arc); an empty
+/// slice, or a missing entry, means static edges, all present. Undirected, an
+/// edge joins both ends when present. Directed, each arc points one way:
+/// `one_way` families (the cycle) have only the first arc, others both.
+fn active_arcs(graph: &Graph, present: &[u8], directed: bool, one_way: bool) -> Vec<Vec<usize>> {
+    let mut arcs = vec![Vec::new(); graph.node_count];
+    for (index, edge) in graph.edges.chunks_exact(2).enumerate() {
         let (a, b) = (edge[0] as usize, edge[1] as usize);
-        if a < graph.node_count && b < graph.node_count {
-            neighbours[a].push(b);
-            neighbours[b].push(a);
+        if a >= graph.node_count || b >= graph.node_count {
+            continue;
+        }
+        let flags = present.get(index).copied().unwrap_or(3);
+        if !directed {
+            if flags & 3 != 0 {
+                arcs[a].push(b);
+                arcs[b].push(a);
+            }
+        } else {
+            if flags & 1 != 0 {
+                arcs[a].push(b);
+            }
+            if !one_way && flags & 2 != 0 {
+                arcs[b].push(a);
+            }
         }
     }
+    arcs
+}
+
+/// Nodes within `hops` active hops of `from`: a walk over the edges present
+/// in the round the frame leads into, each followed in its direction. An edge
+/// that is absent that round, or points the other way, cuts the walk there,
+/// exactly as it cuts what an agent can see.
+pub(crate) fn within_hops(
+    graph: &Graph,
+    from: usize,
+    hops: usize,
+    present: &[u8],
+    directed: bool,
+    one_way: bool,
+) -> Vec<usize> {
+    let arcs = active_arcs(graph, present, directed, one_way);
     let mut seen = vec![usize::MAX; graph.node_count];
     let mut queue = VecDeque::new();
     if from < graph.node_count {
@@ -192,7 +226,7 @@ pub(crate) fn within_hops(graph: &Graph, from: usize, hops: usize) -> Vec<usize>
         if seen[node] >= hops {
             continue;
         }
-        for &next in &neighbours[node] {
+        for &next in &arcs[node] {
             if seen[next] == usize::MAX {
                 seen[next] = seen[node] + 1;
                 queue.push_back(next);
@@ -204,23 +238,40 @@ pub(crate) fn within_hops(graph: &Graph, from: usize, hops: usize) -> Vec<usize>
         .collect()
 }
 
-/// A translucent accent halo over the nodes within `hops` of `from`: what an
-/// agent that can see `hops` hops away can see.
+/// What an agent standing on `from` can look at: `hops` active hops of the
+/// round `frame` leads into, over the edges `frame` marks present and in the
+/// direction `model` gives them.
+pub(crate) struct Look<'a> {
+    pub from: usize,
+    pub hops: usize,
+    pub frame: &'a Frame,
+    pub model: &'a ModelConfig,
+}
+
+/// A translucent accent halo over the nodes within `look.hops` active hops of
+/// `look.from`: what an agent that can see that far can see.
 pub(crate) fn draw_halo(
     context: &CanvasRenderingContext2d,
     graph: &Graph,
     points: &[(f64, f64)],
-    from: usize,
-    hops: usize,
+    look: &Look<'_>,
     radius: f64,
     tokens: &Theme,
 ) {
+    let Look {
+        from,
+        hops,
+        frame,
+        model,
+    } = *look;
     context.set_fill_style_str(&tokens.accent_weak);
     context.set_stroke_style_str(&tokens.accent);
     context.set_line_width(1.0);
     context.set_global_alpha(0.9);
     dash(context, 3.0, 3.0);
-    for node in within_hops(graph, from, hops) {
+    let directed = model.directed();
+    let one_way = directed && oriented(&graph.family);
+    for node in within_hops(graph, from, hops, &frame.present, directed, one_way) {
         if let Some(point) = points.get(node) {
             context.begin_path();
             let _ = context.arc(point.0, point.1, radius + 7.0, 0.0, TAU);
@@ -484,12 +535,46 @@ mod tests {
     }
 
     #[test]
-    fn the_halo_reaches_h_hops_in_either_direction() {
+    fn the_halo_reaches_h_hops_in_either_direction_on_static_edges() {
         let path = graph(&[0, 1, 1, 2, 2, 3, 3, 4], 5);
-        assert_eq!(within_hops(&path, 2, 0), vec![2]);
-        assert_eq!(within_hops(&path, 2, 1), vec![1, 2, 3]);
-        assert_eq!(within_hops(&path, 0, 2), vec![0, 1, 2]);
-        assert_eq!(within_hops(&path, 2, 9).len(), 5);
+        assert_eq!(within_hops(&path, 2, 0, &[], false, false), vec![2]);
+        assert_eq!(within_hops(&path, 2, 1, &[], false, false), vec![1, 2, 3]);
+        assert_eq!(within_hops(&path, 0, 2, &[], false, false), vec![0, 1, 2]);
+        assert_eq!(within_hops(&path, 2, 9, &[], false, false).len(), 5);
+    }
+
+    #[test]
+    fn the_halo_stops_at_an_edge_absent_this_round() {
+        let path = graph(&[0, 1, 1, 2, 2, 3, 3, 4], 5);
+        // Edge 1-2 (index 1) is absent in the round the frame leads into: the
+        // halo of node 0 reaches node 1 and no further, though the full graph
+        // would carry it to node 3 in three hops.
+        let present = [3, 0, 3, 3];
+        assert_eq!(within_hops(&path, 0, 3, &present, false, false), vec![0, 1]);
+        assert_eq!(
+            within_hops(&path, 4, 3, &present, false, false),
+            vec![2, 3, 4]
+        );
+        assert_eq!(
+            within_hops(&path, 0, 3, &[], false, false),
+            vec![0, 1, 2, 3]
+        );
+    }
+
+    #[test]
+    fn the_halo_follows_arcs_in_their_direction() {
+        // A directed ring 0 -> 1 -> 2 -> 3 -> 0, the arcs of an oriented family.
+        let ring = graph(&[0, 1, 1, 2, 2, 3, 3, 0], 4);
+        assert_eq!(within_hops(&ring, 0, 2, &[], true, true), vec![0, 1, 2]);
+        assert_eq!(within_hops(&ring, 2, 1, &[], true, true), vec![2, 3]);
+        // The same edges, both arcs each: the walk goes either way.
+        assert_eq!(within_hops(&ring, 0, 1, &[], true, false), vec![0, 1, 3]);
+        // With the reverse arcs absent that round it is one way again.
+        let present = [1, 1, 1, 1];
+        assert_eq!(within_hops(&ring, 0, 1, &present, true, false), vec![0, 1]);
+        // And an absent forward arc cuts the oriented ring.
+        let present = [0, 1, 1, 1];
+        assert_eq!(within_hops(&ring, 0, 3, &present, true, true), vec![0]);
     }
 
     #[test]

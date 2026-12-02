@@ -662,14 +662,37 @@ fn communication_also_works_on_dynamic_and_directed_graphs() {
 }
 
 #[test]
-fn blind_agents_need_a_whiteboard() {
-    let blind = ModelAssumptions {
+fn silent_agents_sense_occupancy_and_need_no_whiteboard() {
+    // No communication, no whiteboard: an agent still senses whether another
+    // agent shares its node, and settles when it is alone.
+    let silent = ModelAssumptions {
         communication: CommunicationModel::None,
         ..ModelAssumptions::default()
     };
-    let error = rejection(under(blind, GraphFamily::Complete, 6, 3, 1));
+    for seed in 0..4 {
+        // A single agent settles at once instead of being refused.
+        let lone = walk(&silent, GraphFamily::Complete, 6, 1, seed);
+        assert_dispersed(&lone);
+        assert_eq!(lone.rounds, 1, "a lone agent senses nobody and settles");
+        assert_eq!(lone.settled, 1);
+        for (family, nodes) in [
+            (GraphFamily::Complete, 8),
+            (GraphFamily::Path, 8),
+            (GraphFamily::Hypercube, 8),
+        ] {
+            let result = walk(&silent, family, nodes, nodes / 2, seed);
+            assert_dispersed(&result);
+            assert_eq!(result.settled, nodes / 2);
+        }
+    }
+    // Sensing occupancy cannot count, so a crowded node cannot be filled.
+    let crowded = ModelAssumptions {
+        allow_crowded: true,
+        ..silent
+    };
+    let error = rejection(under(crowded, GraphFamily::Complete, 4, 9, 1));
     assert!(
-        matches!(error, RunError::Message(ref text) if text.contains("whiteboard")),
+        matches!(error, RunError::Message(ref text) if text.contains("count")),
         "{error:?}"
     );
 
@@ -836,21 +859,25 @@ fn more_agents_than_nodes_is_an_explicit_opt_in() {
         (GraphFamily::Hypercube, 8),
     ] {
         for seed in 0..4 {
-            let result = walk(&crowded, family.clone(), nodes, 2 * nodes + 1, seed);
+            let agents = 2 * nodes + 1;
+            let result = walk(&crowded, family.clone(), nodes, agents, seed);
             assert_eq!(result.termination, Termination::Completed);
-            // Every node ends up claimed; the surplus agents never settle.
-            assert_eq!(result.settled, nodes);
-            assert_eq!(result.settled_nodes().len(), nodes);
-            assert_eq!(
-                result.agents.iter().filter(|a| !a.settled).count(),
-                nodes + 1
-            );
+            // Every agent settles, and none of them piles up: no node holds
+            // more than ceil(k / n).
+            assert_eq!(result.settled, agents);
+            assert!(result.agents.iter().all(|agent| agent.settled));
+            let bound = agents.div_ceil(nodes);
+            let mut held = vec![0_usize; nodes];
+            for agent in &result.agents {
+                held[agent.node.index()] += 1;
+            }
+            assert!(held.iter().all(|&count| count <= bound), "{held:?}");
         }
     }
     let row = run(under(crowded, GraphFamily::Complete, 6, 9, 1));
     assert!(row.completed());
     assert_eq!(row.agents, 9);
-    assert_eq!(row.metrics.settlements, 6);
+    assert_eq!(row.metrics.settlements, 9);
     assert!(results_to_json(&[row]).contains("\"allow_crowded\":true"));
 }
 

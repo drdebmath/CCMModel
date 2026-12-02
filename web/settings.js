@@ -34,11 +34,12 @@ export const ALGORITHM_NAMES = Object.fromEntries(ALGORITHMS.flatMap(([, list]) 
 export const ROOTED_ONLY = ["help", "p1tree", "rooted", "rooted_async"];
 
 const FAMILIES = [
-  ["path", "Path"], ["cycle", "Cycle"], ["star", "Star"], ["complete", "Complete"], ["tree", "Balanced tree"],
+  ["path", "Path"], ["cycle", "Cycle"], ["star", "Star"], ["complete", "Complete"], ["tree", "Tree (k-ary)"],
+  ["balanced_tree", "Perfect balanced tree"],
   ["grid", "Grid"], ["hypercube", "Hypercube"], ["bipartite", "Complete bipartite"],
   ["random", "Random connected"], ["random_tree", "Random tree"],
 ];
-const TREES = ["path", "star", "tree", "random_tree"];
+const TREES = ["path", "star", "tree", "balanced_tree", "random_tree"];
 const PLACEMENTS = [
   ["rooted", "Rooted at node 0"], ["groups", "Seeded groups"], ["uniform", "Seeded start nodes"],
   ["click", "Click on the graph"], ["dispersed", "One agent per node"],
@@ -72,7 +73,11 @@ export const SCHEMA = {
     { key: "gridColumns", group: "topology", parent: "family", label: "Grid columns", kind: "range", min: 1, max: 200, step: 1, value: 5,
       showIf: (v) => v.family === "grid" },
     { key: "treeBranching", group: "topology", parent: "family", label: "Tree branching", kind: "range", min: 2, max: 16, step: 1, value: 2,
-      showIf: (v) => v.family === "tree" },
+      hint: "Children per node. A perfect balanced tree needs 1 + b + b\u00b2 + \u2026 nodes, as ccm --graph balanced-tree.",
+      showIf: (v) => v.family === "tree" || v.family === "balanced_tree" },
+    { key: "bipartiteLeft", group: "topology", parent: "family", label: "Left side", kind: "range", min: 0, max: 200, step: 1, value: 0,
+      hint: "Nodes on the left of the complete bipartite graph. 0 splits the nodes as evenly as possible, as ccm --graph bipartite; a number is ccm --graph bipartite:LEFT.",
+      showIf: (v) => v.family === "bipartite" },
     { key: "placement", group: "topology", label: "Initial placement", kind: "select", value: "rooted",
       options: (v) => (v.algorithm === "leader_election" ? PLACEMENTS.filter(([k]) => k === "rooted" || k === "dispersed") : PLACEMENTS),
       enabledBy: () => true, // so that lifting an algorithm's lock (`freeze`) enables the control again

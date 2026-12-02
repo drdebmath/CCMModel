@@ -113,6 +113,8 @@ pub enum WhiteboardError {
         bit: usize,
         max_bits: usize,
     },
+    /// A bulk access is wider than the 64 bits of one integer.
+    WidthTooLarge { width: usize },
 }
 
 impl core::fmt::Display for WhiteboardError {
@@ -213,7 +215,9 @@ impl Whiteboards {
     ///
     /// # Errors
     ///
-    /// As [`Self::write_bit`]; nothing is written when any bit would fail.
+    /// Fails, writing nothing, when there are no whiteboards, `width` exceeds
+    /// 64, the node is unknown, or `offset + width` overflows or reaches past
+    /// the size bound.
     pub fn write_bits(
         &mut self,
         node: NodeId,
@@ -224,24 +228,41 @@ impl Whiteboards {
         if self.max_bits == 0 {
             return Err(WhiteboardError::Absent);
         }
-        if width > 0 && offset + width > self.max_bits {
-            return Err(WhiteboardError::CapacityExceeded {
-                node,
-                bit: offset + width - 1,
-                max_bits: self.max_bits,
-            });
+        if width > 64 {
+            return Err(WhiteboardError::WidthTooLarge { width });
         }
-        for index in 0..width.min(64) {
+        if node.index() >= self.cells.len() {
+            return Err(WhiteboardError::UnknownNode(node));
+        }
+        match offset.checked_add(width) {
+            Some(end) if end <= self.max_bits => {}
+            end => {
+                return Err(WhiteboardError::CapacityExceeded {
+                    node,
+                    bit: end.map_or(usize::MAX, |end| end - 1),
+                    max_bits: self.max_bits,
+                });
+            }
+        }
+        for index in 0..width {
             self.write_bit(node, offset + index, value >> index & 1 == 1)?;
         }
         Ok(())
     }
 
-    /// Bits `offset..offset + width` as an integer; `None` when out of range.
+    /// Bits `offset..offset + width` as an integer; `None` for an unknown
+    /// node, a `width` above 64, or a range that overflows or reaches past the
+    /// size bound.
     #[must_use]
     pub fn read_bits(&self, node: NodeId, offset: usize, width: usize) -> Option<u64> {
+        if width > 64 || node.index() >= self.cells.len() {
+            return None;
+        }
+        if offset.checked_add(width)? > self.max_bits {
+            return None;
+        }
         let mut value = 0_u64;
-        for index in 0..width.min(64) {
+        for index in 0..width {
             if self.read_bit(node, offset + index)? {
                 value |= 1 << index;
             }
@@ -408,6 +429,37 @@ mod tests {
             Some(0),
             "nothing was written"
         );
+    }
+
+    #[test]
+    fn bulk_whiteboard_access_rejects_wide_and_overflowing_ranges() {
+        let mut boards = Whiteboards::new(2, 200);
+        // 65 bits do not fit one integer: refused, not truncated.
+        assert_eq!(
+            boards.write_bits(NodeId(0), 0, u64::MAX, 65),
+            Err(WhiteboardError::WidthTooLarge { width: 65 })
+        );
+        assert_eq!(boards.read_bits(NodeId(0), 0, 65), None);
+        assert_eq!(boards.peak_used_bits(), 0, "nothing was written");
+        // A full 64 bits is fine.
+        boards.write_bits(NodeId(0), 10, u64::MAX, 64).unwrap();
+        assert_eq!(boards.read_bits(NodeId(0), 10, 64), Some(u64::MAX));
+        // `offset + width` overflows `usize`: an error, never a panic or wrap.
+        assert!(matches!(
+            boards.write_bits(NodeId(0), usize::MAX, 1, 2),
+            Err(WhiteboardError::CapacityExceeded { .. })
+        ));
+        assert_eq!(boards.read_bits(NodeId(0), usize::MAX, 2), None);
+        assert_eq!(boards.read_bits(NodeId(0), usize::MAX, 64), None);
+        // The bound is checked against the whole range before any bit moves.
+        assert!(boards.write_bits(NodeId(1), 199, 0b11, 2).is_err());
+        assert_eq!(boards.read_bit(NodeId(1), 199), Some(false));
+        // An unknown node is refused, for reads and writes.
+        assert_eq!(
+            boards.write_bits(NodeId(9), 0, 1, 1),
+            Err(WhiteboardError::UnknownNode(NodeId(9)))
+        );
+        assert_eq!(boards.read_bits(NodeId(9), 0, 1), None);
     }
 
     #[test]

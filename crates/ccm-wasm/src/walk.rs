@@ -19,7 +19,8 @@ use ccm_core::{
 use wasm_bindgen::prelude::*;
 
 /// Frames kept at most. A longer run is still run to its end: the frames after
-/// the cap are dropped except the last, which always shows the end.
+/// the cap are neither built nor stored, except the last, which always shows
+/// the end.
 const MAX_FRAMES: usize = 20_000;
 
 /// A `RandomWalkDisp` run, set up from the page's own graph.
@@ -33,6 +34,9 @@ pub struct WalkSimulation {
     model: ModelAssumptions,
     seed: u64,
     round_limit: u64,
+    /// Whether the run keeps its frames. A sweep needs only the end state, so
+    /// it turns replay off and gets the final frame alone.
+    replay: bool,
 }
 
 #[wasm_bindgen]
@@ -124,6 +128,13 @@ impl WalkSimulation {
         };
     }
 
+    /// Whether the run keeps its frames for replay (the default). Off, the run
+    /// keeps only its final frame, with the same rounds, moves and result: what
+    /// a sweep of many runs needs.
+    pub fn set_replay(&mut self, on: bool) {
+        self.replay = on;
+    }
+
     /// Whether more agents than nodes are allowed (axis `count: any`).
     pub fn set_allow_crowded(&mut self, allow: bool) {
         self.model.allow_crowded = allow;
@@ -182,10 +193,20 @@ impl WalkSimulation {
             model,
             seed,
             round_limit,
+            replay: true,
         })
     }
 
     fn run_frames(&self) -> Result<WalkOutput, String> {
+        self.run_frames_capped(if self.replay { MAX_FRAMES } else { 1 })
+    }
+
+    /// Runs once, keeping at most `cap` frames: the first `cap - 1`, then the
+    /// final state. Frames in between are never packed (no snapshot, no array
+    /// growth): the observer only copies the newest state into one reusable
+    /// buffer, so the end of a long run is kept without storing its middle.
+    fn run_frames_capped(&self, cap: usize) -> Result<WalkOutput, String> {
+        let cap = cap.max(1);
         let agents = self.starts.len();
         let mut out = WalkOutput {
             agents: agents as u32,
@@ -194,6 +215,8 @@ impl WalkSimulation {
             ..WalkOutput::default()
         };
         let mut previous: Option<Vec<u32>> = None;
+        let mut tail = Tail::default();
+        let mut dropped = false;
         let (result, _) = simulate_observed(
             &self.graph,
             &self.starts,
@@ -207,14 +230,19 @@ impl WalkSimulation {
                     out.moves += before.iter().zip(&now).filter(|(a, b)| a != b).count() as u64;
                 }
                 previous = Some(now);
-                if out.frames as usize >= MAX_FRAMES {
-                    out.truncated = true;
-                    out.pop_frame();
+                if (out.frames as usize) < cap - 1 {
+                    out.push(self, view);
+                } else {
+                    dropped |= tail.round.is_some();
+                    tail.keep(view);
                 }
-                out.push(self, view);
             },
         )
         .map_err(|error| error.to_string())?;
+        if let Some(view) = tail.view() {
+            out.push(self, &view);
+        }
+        out.truncated = dropped;
         out.termination = crate::termination_code(&result.termination);
         out.rounds = result.rounds;
         out.settled = result.settled as u32;
@@ -233,6 +261,41 @@ impl WalkSimulation {
             })
             .collect();
         Ok(out)
+    }
+}
+
+/// The newest state a capped run has seen, copied into buffers that are reused
+/// from one round to the next.
+#[derive(Default)]
+struct Tail {
+    round: Option<u64>,
+    positions: Vec<NodeId>,
+    settled: Vec<bool>,
+    roles: Vec<Role>,
+    boards: Vec<u8>,
+}
+
+impl Tail {
+    fn keep(&mut self, view: &RoundView<'_>) {
+        self.round = Some(view.round);
+        self.positions.clear();
+        self.positions.extend_from_slice(view.positions);
+        self.settled.clear();
+        self.settled.extend_from_slice(view.settled);
+        self.roles.clear();
+        self.roles.extend_from_slice(view.roles);
+        self.boards.clear();
+        self.boards.extend_from_slice(view.boards);
+    }
+
+    fn view(&self) -> Option<RoundView<'_>> {
+        Some(RoundView {
+            round: self.round?,
+            positions: &self.positions,
+            settled: &self.settled,
+            roles: &self.roles,
+            boards: &self.boards,
+        })
     }
 }
 
@@ -300,22 +363,6 @@ impl WalkOutput {
                 self.present.push(arc(a, b) | (arc(b, a) << 1));
             }
         }
-    }
-
-    /// Drops the newest frame, so a capped run's last frame is the end.
-    fn pop_frame(&mut self) {
-        let per = |len: usize, frames: usize| len.checked_div(frames).unwrap_or(0);
-        let frames = self.frames as usize;
-        let agents = per(self.positions.len(), frames);
-        self.positions.truncate(self.positions.len() - agents);
-        self.statuses.truncate(self.statuses.len() - agents);
-        self.roles.truncate(self.roles.len() - agents);
-        let nodes = per(self.boards.len(), frames);
-        self.boards.truncate(self.boards.len() - nodes);
-        let edges = per(self.present.len(), frames);
-        self.present.truncate(self.present.len() - edges);
-        self.rounds_at.pop();
-        self.frames -= 1;
     }
 }
 
@@ -487,24 +534,84 @@ mod tests {
     }
 
     #[test]
-    fn blind_agents_without_a_whiteboard_are_refused() {
+    fn silent_agents_without_a_whiteboard_still_run() {
+        // They sense occupancy, which is enough to settle when alone.
         let mut sim = walk(false);
         sim.set_communication(0, 0);
-        assert!(sim.run_frames().is_err());
+        let out = sim.run_frames().expect("run");
+        assert_eq!(out.termination, 0);
+        assert_eq!(out.settled, 3);
     }
 
     #[test]
-    fn a_capped_run_keeps_its_last_frame() {
+    fn a_capped_run_keeps_its_first_frames_and_its_last() {
         let sim =
             WalkSimulation::build(60, &ring(60), &[0; 40], false, true, 3, 200_000).expect("graph");
-        let out = sim.run_frames().expect("run");
-        assert!(out.frames as usize <= MAX_FRAMES);
-        if out.truncated {
-            assert_eq!(out.frames as usize, MAX_FRAMES);
-            assert_eq!(
-                out.rounds_at.last().copied(),
-                u32::try_from(out.rounds).ok()
-            );
-        }
+        let full = sim.run_frames_capped(usize::MAX).expect("run");
+        assert!(full.frames > 12, "the run is long enough to cap");
+        assert!(!full.truncated);
+        let capped = sim.run_frames_capped(10).expect("run");
+        assert_eq!(capped.frames, 10);
+        assert!(capped.truncated);
+        // The cap changes what is kept, not the run.
+        assert_eq!(capped.rounds, full.rounds);
+        assert_eq!(capped.moves, full.moves);
+        assert_eq!(capped.settled, full.settled);
+        assert_eq!(capped.termination, full.termination);
+        // The first nine frames are the run's own, and the last is its end.
+        let agents = 40;
+        assert_eq!(capped.positions[..9 * agents], full.positions[..9 * agents]);
+        assert_eq!(
+            capped.positions[9 * agents..],
+            full.positions[full.positions.len() - agents..]
+        );
+        assert_eq!(
+            capped.statuses[9 * agents..],
+            full.statuses[full.statuses.len() - agents..]
+        );
+        assert_eq!(capped.rounds_at.last(), full.rounds_at.last());
+        assert_eq!(
+            capped.rounds_at.last().copied(),
+            u32::try_from(capped.rounds).ok()
+        );
+        // A run that fits exactly is not truncated and keeps every frame.
+        let exact = sim.run_frames_capped(full.frames as usize).expect("run");
+        assert_eq!(exact.frames, full.frames);
+        assert!(!exact.truncated);
+        assert_eq!(exact.positions, full.positions);
+        // The default cap is never exceeded.
+        assert!(full.frames as usize <= MAX_FRAMES);
+    }
+
+    #[test]
+    fn a_run_without_replay_keeps_only_its_final_frame() {
+        let mut sim = walk(false);
+        let full = sim.run_frames().expect("run");
+        sim.set_replay(false);
+        let lean = sim.run_frames().expect("run");
+        assert_eq!(lean.frames, 1);
+        assert_eq!(lean.rounds, full.rounds);
+        assert_eq!(lean.moves, full.moves);
+        assert_eq!(lean.termination, full.termination);
+        assert_eq!(lean.settled, full.settled);
+        let agents = 3;
+        assert_eq!(
+            lean.positions,
+            full.positions[full.positions.len() - agents..]
+        );
+        assert_eq!(lean.rounds_at.last(), full.rounds_at.last());
+    }
+
+    #[test]
+    fn dropped_frames_are_not_built() {
+        // With edges that change, every kept frame carries a snapshot; a cap
+        // of 5 means only 5 are ever built, however long the run.
+        let mut sim =
+            WalkSimulation::build(60, &ring(60), &[0; 40], false, true, 3, 200_000).expect("graph");
+        sim.set_dynamics(2, 3);
+        let capped = sim.run_frames_capped(5).expect("run");
+        assert_eq!(capped.frames, 5);
+        assert_eq!(capped.present.len(), 5 * 60);
+        assert_eq!(capped.rounds_at.len(), 5);
     }
 }

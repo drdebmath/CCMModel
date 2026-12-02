@@ -389,7 +389,7 @@ fn comm_flag_selects_the_communication_radius() {
 }
 
 #[test]
-fn whiteboard_flag_enables_blind_agents() {
+fn whiteboard_flag_works_with_silent_agents() {
     let json = stdout(&walk(&[
         "--graph",
         "complete",
@@ -411,8 +411,21 @@ fn whiteboard_flag_enables_blind_agents() {
     assert_eq!(field(&json, "node_memory"), "none");
     assert_eq!(field(&json, "peak_whiteboard_bits"), "null");
 
-    let error = stderr_of_failure(&walk(&["--comm", "none"]));
-    assert!(error.contains("whiteboard"), "{error}");
+    // Without a whiteboard, silent agents still sense occupancy and settle.
+    let json = stdout(&walk(&["--comm", "none", "--agents", "1"]));
+    assert_eq!(field(&json, "communication"), "none");
+    assert!(completed(&json), "{json}");
+    // They cannot count settlers, so a crowded node is refused.
+    let error = stderr_of_failure(&walk(&[
+        "--comm",
+        "none",
+        "--nodes",
+        "4",
+        "--agents",
+        "9",
+        "--allow-crowded",
+    ]));
+    assert!(error.contains("count"), "{error}");
 }
 
 #[test]
@@ -475,7 +488,7 @@ fn allow_crowded_opts_into_more_agents_than_nodes() {
         "--allow-crowded",
     ]));
     assert_eq!(field(&json, "agents"), "9");
-    assert_eq!(field(&json, "settlements"), "6");
+    assert_eq!(field(&json, "settlements"), "9");
     assert_eq!(field(&json, "allow_crowded"), "true");
     assert!(completed(&json));
 
@@ -698,4 +711,58 @@ fn smoke_runs_from_the_task_description() {
         );
         assert!(completed(&json), "{args:?}: {json}");
     }
+}
+
+// --- validate and run make the same preflight ------------------------------
+
+#[test]
+fn validate_refuses_what_run_refuses() {
+    // Each request is one `ccm run` rejects in its preflight, before any
+    // simulation; `ccm validate` must reject it too, with the same message.
+    let cases: [&[&str]; 4] = [
+        // A classic algorithm under a non-default axis.
+        &["--algorithm", "rooted-disp", "--faults", "crash:1"],
+        // A rooted-only algorithm under a scattered placement.
+        &["--algorithm", "p1tree", "--placement", "dispersed"],
+        // A non-synchronous scheduler for an algorithm that is synchronous.
+        &[
+            "--algorithm",
+            "drop-and-freeze",
+            "--scheduler",
+            "asynchronous",
+        ],
+        // Crowded and silent: the agents cannot count a crowded node.
+        &[
+            "--algorithm",
+            "random-walk-disp",
+            "--comm",
+            "none",
+            "--nodes",
+            "4",
+            "--agents",
+            "9",
+            "--allow-crowded",
+        ],
+    ];
+    for extra in cases {
+        let mut run_args = vec!["run"];
+        run_args.extend_from_slice(extra);
+        let mut validate_args = vec!["validate"];
+        validate_args.extend_from_slice(extra);
+        let run_error = stderr_of_failure(&ccm(&run_args));
+        let validate_error = stderr_of_failure(&ccm(&validate_args));
+        assert_eq!(run_error, validate_error, "{extra:?}");
+    }
+    // And a request that runs also validates.
+    let ok = [
+        "--algorithm",
+        "random-walk-disp",
+        "--comm",
+        "none",
+        "--agents",
+        "1",
+    ];
+    let mut args = vec!["validate"];
+    args.extend_from_slice(&ok);
+    assert!(stdout(&ccm(&args)).starts_with("valid "));
 }

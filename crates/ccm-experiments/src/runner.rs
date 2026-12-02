@@ -105,22 +105,7 @@ pub struct BuiltinRunner;
 impl SimulationRunner for BuiltinRunner {
     fn run(&self, prepared: &PreparedRun) -> Result<RunResult, RunError> {
         let request = &prepared.request;
-        if request.algorithm != Algorithm::RootedAsync
-            && request.scheduler != SchedulerModel::Synchronous
-        {
-            return Err(RunError::Message(format!(
-                "{} runs only under the synchronous scheduler",
-                algorithm_label(request.algorithm)
-            )));
-        }
-        if request.algorithm != Algorithm::RandomWalkDisp && !request.assumptions.is_default() {
-            return Err(RunError::Message(format!(
-                "{} is written for the classic model; only random-walk-disp runs under non-default {}",
-                algorithm_label(request.algorithm),
-                request.assumptions.non_default_axes().join(", ")
-            )));
-        }
-        check_placement(prepared)?;
+        preflight(prepared)?;
         let limit = request
             .round_limit
             .unwrap_or_else(|| request_round_limit(prepared));
@@ -232,6 +217,44 @@ fn result_row(
 }
 
 /// The round limit for a request that sets none.
+/// The checks every run makes before it starts, with no simulation: the
+/// scheduler the algorithm supports, the assumption axes it is written for,
+/// the placement it is defined on and, for `RandomWalkDisp`, the model's own
+/// consistency with the graph. `ccm run` and `ccm validate` both go through
+/// it, so a request that validates is a request that starts.
+///
+/// # Errors
+///
+/// Returns the refusal a run would give.
+pub fn preflight(prepared: &PreparedRun) -> Result<(), RunError> {
+    let request = &prepared.request;
+    if request.algorithm != Algorithm::RootedAsync
+        && request.scheduler != SchedulerModel::Synchronous
+    {
+        return Err(RunError::Message(format!(
+            "{} runs only under the synchronous scheduler",
+            algorithm_label(request.algorithm)
+        )));
+    }
+    if request.algorithm != Algorithm::RandomWalkDisp && !request.assumptions.is_default() {
+        return Err(RunError::Message(format!(
+            "{} is written for the classic model; only random-walk-disp runs under non-default {}",
+            algorithm_label(request.algorithm),
+            request.assumptions.non_default_axes().join(", ")
+        )));
+    }
+    check_placement(prepared)?;
+    if request.algorithm == Algorithm::RandomWalkDisp {
+        ccm_algorithms::random_walk_disp::preflight(
+            &prepared.graph,
+            &prepared.starts,
+            &request.assumptions,
+        )
+        .map_err(|error| RunError::Message(error.to_string()))?;
+    }
+    Ok(())
+}
+
 fn request_round_limit(prepared: &PreparedRun) -> u64 {
     let request = &prepared.request;
     if request.algorithm == Algorithm::LeaderElection {

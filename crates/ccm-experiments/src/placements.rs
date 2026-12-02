@@ -8,7 +8,9 @@ use core::fmt;
 ///
 /// `Dispersed` puts every agent on its own node: the first `agents` nodes of a
 /// permutation drawn from the seed. With as many agents as nodes, every node
-/// holds exactly one agent.
+/// holds exactly one agent. With more agents than nodes (a crowded run) it
+/// deals the agents round-robin onto that permutation, so every node holds
+/// `floor(k / n)` or `ceil(k / n)` agents, as the browser does.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PlacementSpec {
     SingleNode { node: NodeId },
@@ -48,10 +50,21 @@ impl PlacementSpec {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PlacementError {
     EmptyGraph,
+    /// More agents than the placement budget allows.
+    TooManyAgents {
+        agents: usize,
+        limit: usize,
+    },
     InvalidNode(NodeId),
-    InvalidDistinctNodeCount { requested: usize, available: usize },
+    InvalidDistinctNodeCount {
+        requested: usize,
+        available: usize,
+    },
     EmptyCluster,
-    AgentCountMismatch { expected: usize, actual: usize },
+    AgentCountMismatch {
+        expected: usize,
+        actual: usize,
+    },
 }
 
 impl fmt::Display for PlacementError {
@@ -61,6 +74,9 @@ impl fmt::Display for PlacementError {
 }
 
 impl std::error::Error for PlacementError {}
+
+/// The most agents a placement may hold.
+pub const MAX_AGENTS: usize = 10_000_000;
 
 /// Deterministically places `agents` using only the supplied seed.
 /// Produces a deterministic dense starting-node vector.
@@ -80,6 +96,12 @@ pub fn place_agents(
     placement: &PlacementSpec,
     seed: u64,
 ) -> Result<Vec<NodeId>, PlacementError> {
+    if agents > MAX_AGENTS {
+        return Err(PlacementError::TooManyAgents {
+            agents,
+            limit: MAX_AGENTS,
+        });
+    }
     if node_count == 0 {
         return if agents == 0 {
             Ok(Vec::new())
@@ -125,16 +147,10 @@ pub fn place_agents(
                 .collect())
         }
         PlacementSpec::Dispersed => {
-            if agents > node_count {
-                return Err(PlacementError::InvalidDistinctNodeCount {
-                    requested: agents,
-                    available: node_count,
-                });
-            }
             let mut nodes: Vec<NodeId> = (0..node_count).map(|n| NodeId(n as u32)).collect();
             DeterministicRng::new(seed).shuffle(&mut nodes);
-            nodes.truncate(agents);
-            Ok(nodes)
+            // Up to one agent per node, then round-robin when crowded.
+            Ok((0..agents).map(|agent| nodes[agent % node_count]).collect())
         }
         PlacementSpec::Explicit { nodes } => {
             if nodes.len() != agents {
@@ -217,13 +233,36 @@ mod tests {
             }
         }
         assert_eq!(PlacementSpec::Dispersed.label(), "dispersed");
-        assert!(matches!(
-            place_agents(3, 4, &PlacementSpec::Dispersed, 0),
-            Err(PlacementError::InvalidDistinctNodeCount {
-                requested: 4,
-                available: 3
+        // Crowded: more agents than nodes deal round-robin, so no node holds
+        // more than ceil(k / n) and none holds fewer than floor(k / n).
+        for (nodes, agents) in [(3, 4), (3, 7), (2, 5), (5, 5)] {
+            let starts = place_agents(nodes, agents, &PlacementSpec::Dispersed, 9).unwrap();
+            assert_eq!(starts.len(), agents);
+            let mut held = vec![0_usize; nodes];
+            for node in &starts {
+                held[node.index()] += 1;
+            }
+            assert!(held
+                .iter()
+                .all(|&count| count == agents / nodes || count == agents.div_ceil(nodes)));
+        }
+    }
+
+    #[test]
+    fn a_placement_over_the_agent_budget_is_refused_before_allocating() {
+        assert_eq!(
+            place_agents(
+                4,
+                usize::MAX,
+                &PlacementSpec::SingleNode { node: NodeId(0) },
+                0
+            ),
+            Err(PlacementError::TooManyAgents {
+                agents: usize::MAX,
+                limit: MAX_AGENTS
             })
-        ));
+        );
+        assert!(place_agents(4, MAX_AGENTS + 1, &PlacementSpec::Dispersed, 0).is_err());
     }
 
     #[test]

@@ -33,7 +33,10 @@ pub struct RendezvousData {
 /// The graph families the page offers that are trees.
 #[must_use]
 pub fn is_tree_family(family: &str) -> bool {
-    matches!(family, "path" | "star" | "tree" | "random_tree")
+    matches!(
+        family,
+        "path" | "star" | "tree" | "balanced_tree" | "random_tree"
+    )
 }
 
 /// Parses the Labels box: two distinct whole numbers of at least 1.

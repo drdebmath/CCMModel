@@ -484,6 +484,15 @@ export class WalkSimulation {
         wasm.walksimulation_set_faults(this.__wbg_ptr, code, count);
     }
     /**
+     * Whether the run keeps its frames for replay (the default). Off, the run
+     * keeps only its final frame, with the same rounds, moves and result: what
+     * a sweep of many runs needs.
+     * @param {boolean} on
+     */
+    set_replay(on) {
+        wasm.walksimulation_set_replay(this.__wbg_ptr, on);
+    }
+    /**
      * `0` static, `1` 1-interval connected, `2` periodic with `arg` rounds.
      * @param {number} code
      * @param {number} arg

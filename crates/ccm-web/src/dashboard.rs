@@ -224,6 +224,24 @@ fn run_sweep(state: &Rc<RefCell<DashState>>) {
         say(&document, "The agent range is empty.", "error");
         return;
     }
+    // A dense class on many nodes would build millions of edges on this
+    // thread; refuse it before any job is built.
+    for &index in &config.families {
+        let (family, label, _) = FAMILIES[index];
+        let edges = crate::edge_bound(family, config.nodes, 0);
+        if edges > crate::MAX_BROWSER_EDGES {
+            say(
+                &document,
+                &format!(
+                    "{label} on {} nodes has {edges} edges; this page draws at most {}. Use fewer nodes or deselect it.",
+                    config.nodes,
+                    crate::MAX_BROWSER_EDGES
+                ),
+                "error",
+            );
+            return;
+        }
+    }
     let (jobs, series) = build_jobs(&config);
     let total = jobs.length();
     {

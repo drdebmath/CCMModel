@@ -4,7 +4,7 @@ use ccm_core::{
     SchedulerModel,
 };
 use ccm_experiments::{
-    execute_one, general_disp_transitions, prepare_run, results_to_csv, results_to_json,
+    execute_one, general_disp_transitions, preflight, prepare_run, results_to_csv, results_to_json,
     rooted_async_schedule, run_sweep_parallel, transitions_to_csv, BuiltinRunner, GraphFamily,
     GraphSpec, PlacementSpec, RunRequest, SweepSpec,
 };
@@ -156,6 +156,9 @@ fn validate(options: &Options) -> Result<(), CliError> {
     );
     let prepared =
         prepare_run(request).map_err(|error| CliError::Preparation(format!("{error:?}")))?;
+    // The checks `ccm run` makes before it starts: scheduler, assumption axes,
+    // placement and the model against the graph.
+    preflight(&prepared).map_err(|error| CliError::Preparation(error.to_string()))?;
     println!(
         "valid graph={} nodes={} edges={} agents={} seed={}",
         prepared.request.graph.label(),
