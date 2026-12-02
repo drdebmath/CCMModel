@@ -14,7 +14,7 @@ mod transitions;
 
 pub use csv::{results_to_csv, results_to_json, CSV_HEADER};
 pub use graphs::{
-    generate_directed_graph, generate_graph, generate_graph_with_direction, GraphFamily,
+    edge_list, generate_directed_graph, generate_graph, generate_graph_with_direction, GraphFamily,
     GraphGenerationError, GraphSpec, MAX_EDGES, MAX_NODES,
 };
 pub use placements::{place_agents, PlacementError, PlacementSpec, MAX_AGENTS};

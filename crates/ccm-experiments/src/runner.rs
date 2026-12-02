@@ -109,7 +109,7 @@ impl SimulationRunner for BuiltinRunner {
         let limit = request
             .round_limit
             .unwrap_or_else(|| request_round_limit(prepared));
-        let (termination, metrics, outputs) = match prepared.request.algorithm {
+        let (termination, metrics, outputs, finish) = match prepared.request.algorithm {
             Algorithm::DropAndFreeze => {
                 let result = ccm_algorithms::drop_and_freeze::simulate(
                     &prepared.graph,
@@ -117,7 +117,7 @@ impl SimulationRunner for BuiltinRunner {
                     limit,
                 )
                 .map_err(|error| RunError::Message(error.to_string()))?;
-                (result.termination, result.metrics, None)
+                (result.termination, result.metrics, None, None)
             }
             Algorithm::HelpByScouts => {
                 let (result, metrics, _) = ccm_algorithms::help_by_scouts::simulate(
@@ -128,7 +128,7 @@ impl SimulationRunner for BuiltinRunner {
                     NoTrace,
                 )
                 .map_err(|error| RunError::Message(error.to_string()))?;
-                (result.termination, metrics, None)
+                (result.termination, metrics, None, None)
             }
             Algorithm::P1Tree => {
                 let (result, metrics, _) = ccm_algorithms::p1tree::simulate(
@@ -139,7 +139,7 @@ impl SimulationRunner for BuiltinRunner {
                     NoTrace,
                 )
                 .map_err(|error| RunError::Message(error.to_string()))?;
-                (result.termination, metrics, None)
+                (result.termination, metrics, None, None)
             }
             Algorithm::RootedAsync => {
                 let (result, metrics, _) = ccm_algorithms::rooted_async::simulate(
@@ -151,7 +151,7 @@ impl SimulationRunner for BuiltinRunner {
                     NoTrace,
                 )
                 .map_err(|error| RunError::Message(error.to_string()))?;
-                (result.termination, metrics, None)
+                (result.termination, metrics, None, None)
             }
             Algorithm::RootedDisp => {
                 let (result, metrics, _) = ccm_algorithms::rooted_disp::simulate(
@@ -162,7 +162,8 @@ impl SimulationRunner for BuiltinRunner {
                     NoTrace,
                 )
                 .map_err(|error| RunError::Message(error.to_string()))?;
-                (result.termination, metrics, None)
+                let finish = rooted_finish(&result);
+                (result.termination, metrics, None, Some(finish))
             }
             Algorithm::GeneralDisp => {
                 let (result, metrics, _) = ccm_algorithms::general_disp::simulate(
@@ -173,13 +174,24 @@ impl SimulationRunner for BuiltinRunner {
                     NoTrace,
                 )
                 .map_err(|error| RunError::Message(error.to_string()))?;
-                (result.termination, metrics, None)
+                let finish = general_finish(&result);
+                (result.termination, metrics, None, Some(finish))
             }
             Algorithm::Rendezvous => return run_rendezvous(prepared),
-            Algorithm::RandomWalkDisp => return run_random_walk(prepared, limit),
-            Algorithm::LeaderElection => run_leader_election(prepared, limit)?,
+            Algorithm::RandomWalkDisp | Algorithm::FaultTolerantDisp | Algorithm::DynamicDisp => {
+                return run_model_algorithm(prepared, limit)
+            }
+            Algorithm::LeaderElection => {
+                let (termination, metrics, outputs) = run_leader_election(prepared, limit)?;
+                (termination, metrics, outputs, None)
+            }
         };
-        Ok(result_row(prepared, termination, metrics, outputs))
+        let mut row = result_row(prepared, termination, metrics, outputs);
+        if let Some(finish) = finish {
+            row.final_positions = Some(finish.positions);
+            row.settled_agents = Some(finish.settled);
+        }
+        Ok(row)
     }
 }
 
@@ -213,6 +225,8 @@ fn result_row(
         assumptions: request.assumptions,
         fault_report: FaultReport::default(),
         peak_whiteboard_bits: None,
+        final_positions: None,
+        settled_agents: None,
     }
 }
 
@@ -236,23 +250,45 @@ pub fn preflight(prepared: &PreparedRun) -> Result<(), RunError> {
             algorithm_label(request.algorithm)
         )));
     }
-    if request.algorithm != Algorithm::RandomWalkDisp && !request.assumptions.is_default() {
+    if !runs_under_assumptions(request.algorithm) && !request.assumptions.is_default() {
         return Err(RunError::Message(format!(
-            "{} is written for the classic model; only random-walk-disp runs under non-default {}",
+            "{} is written for the classic model; only random-walk-disp, fault-tolerant-disp and dynamic-disp run under non-default {}",
             algorithm_label(request.algorithm),
             request.assumptions.non_default_axes().join(", ")
         )));
     }
     check_placement(prepared)?;
-    if request.algorithm == Algorithm::RandomWalkDisp {
-        ccm_algorithms::random_walk_disp::preflight(
-            &prepared.graph,
-            &prepared.starts,
-            &request.assumptions,
-        )
-        .map_err(|error| RunError::Message(error.to_string()))?;
+    let (graph, starts, model) = (&prepared.graph, &prepared.starts, &request.assumptions);
+    let refusal = match request.algorithm {
+        Algorithm::RandomWalkDisp => {
+            ccm_algorithms::random_walk_disp::preflight(graph, starts, model)
+                .err()
+                .map(|e| e.to_string())
+        }
+        Algorithm::FaultTolerantDisp => {
+            ccm_algorithms::fault_tolerant_disp::preflight(graph, starts, model)
+                .err()
+                .map(|e| e.to_string())
+        }
+        Algorithm::DynamicDisp => ccm_algorithms::dynamic_disp::preflight(graph, starts, model)
+            .err()
+            .map(|e| e.to_string()),
+        _ => None,
+    };
+    if let Some(message) = refusal {
+        return Err(RunError::Message(message));
     }
     Ok(())
+}
+
+/// Whether an algorithm is written against the assumption axes, so that it may
+/// run under a model that is not the classic one.
+#[must_use]
+pub const fn runs_under_assumptions(algorithm: Algorithm) -> bool {
+    matches!(
+        algorithm,
+        Algorithm::RandomWalkDisp | Algorithm::FaultTolerantDisp | Algorithm::DynamicDisp
+    )
 }
 
 fn request_round_limit(prepared: &PreparedRun) -> u64 {
@@ -261,6 +297,13 @@ fn request_round_limit(prepared: &PreparedRun) -> u64 {
         leader_election_round_limit(prepared)
     } else if request.algorithm == Algorithm::RandomWalkDisp {
         ccm_algorithms::random_walk_disp::default_round_limit(prepared.graph.node_count())
+    } else if request.algorithm == Algorithm::FaultTolerantDisp {
+        ccm_algorithms::fault_tolerant_disp::default_round_limit(
+            &prepared.graph,
+            request.assumptions.faults.count(),
+        )
+    } else if request.algorithm == Algorithm::DynamicDisp {
+        ccm_algorithms::dynamic_disp::default_round_limit(request.agents)
     } else {
         default_round_limit(request.algorithm, request.agents)
     }
@@ -314,19 +357,63 @@ fn run_rendezvous(prepared: &PreparedRun) -> Result<RunResult, RunError> {
     })
 }
 
-/// Runs the randomized walk under the request's assumptions. Its row records
-/// the faults that occurred and the whiteboard bits the run used.
-fn run_random_walk(prepared: &PreparedRun, limit: u64) -> Result<RunResult, RunError> {
+fn rooted_finish(result: &ccm_algorithms::rooted_disp::RootedResult) -> Finish {
+    use ccm_algorithms::rooted_disp::RootedRole;
+    Finish {
+        positions: result.agents.iter().map(|agent| agent.node).collect(),
+        settled: result
+            .agents
+            .iter()
+            .filter(|agent| !matches!(agent.role, RootedRole::Explorer))
+            .count(),
+    }
+}
+
+fn general_finish(result: &ccm_algorithms::general_disp::GeneralResult) -> Finish {
+    use ccm_algorithms::general_disp::GeneralRole;
+    Finish {
+        positions: result.agents.iter().map(|agent| agent.node).collect(),
+        settled: result
+            .agents
+            .iter()
+            .filter(|agent| matches!(agent.role, GeneralRole::Settler | GeneralRole::Helper))
+            .count(),
+    }
+}
+
+/// The end state of a run that reports where its agents stand.
+struct Finish {
+    positions: Vec<NodeId>,
+    settled: usize,
+}
+
+/// Runs an algorithm written against the assumption axes: the randomized walk,
+/// crash-tolerant DFS dispersion or dynamic-graph dispersion. Its row records
+/// the faults that occurred, the whiteboard bits the run used and where every
+/// agent ended.
+fn run_model_algorithm(prepared: &PreparedRun, limit: u64) -> Result<RunResult, RunError> {
+    use ccm_algorithms::{dynamic_disp, fault_tolerant_disp, random_walk_disp};
     let request = &prepared.request;
-    let (result, metrics) = ccm_algorithms::random_walk_disp::simulate(
+    let (graph, starts, model, seed) = (
         &prepared.graph,
         &prepared.starts,
         &request.assumptions,
         request.seed,
-        limit,
-        ComplexityMetrics::default(),
-    )
-    .map_err(|error| RunError::Message(error.to_string()))?;
+    );
+    let metrics = ComplexityMetrics::default();
+    let message = |error: &dyn std::fmt::Display| RunError::Message(error.to_string());
+    let (result, metrics) = match request.algorithm {
+        Algorithm::FaultTolerantDisp => {
+            fault_tolerant_disp::simulate(graph, starts, model, seed, limit, metrics)
+                .map_err(|error| message(&error))?
+        }
+        Algorithm::DynamicDisp => {
+            dynamic_disp::simulate(graph, starts, model, seed, limit, metrics)
+                .map_err(|error| message(&error))?
+        }
+        _ => random_walk_disp::simulate(graph, starts, model, seed, limit, metrics)
+            .map_err(|error| message(&error))?,
+    };
     Ok(RunResult {
         fault_report: result.faults,
         peak_whiteboard_bits: request
@@ -334,6 +421,8 @@ fn run_random_walk(prepared: &PreparedRun, limit: u64) -> Result<RunResult, RunE
             .node_memory
             .has_whiteboard()
             .then_some(result.peak_whiteboard_bits),
+        final_positions: Some(result.agents.iter().map(|agent| agent.node).collect()),
+        settled_agents: Some(result.settled),
         ..result_row(prepared, result.termination, metrics, None)
     })
 }
@@ -391,6 +480,12 @@ pub struct RunResult {
     pub fault_report: FaultReport,
     /// The most whiteboard bits any node used, when the run had whiteboards.
     pub peak_whiteboard_bits: Option<usize>,
+    /// The node each agent ended on, in agent-ID order, for the algorithms
+    /// that report it (the dispersion algorithms other than the legacy
+    /// baselines). Not written to the CSV; the JSON carries it.
+    pub final_positions: Option<Vec<NodeId>>,
+    /// How many agents hold a settlement at the end, for the same algorithms.
+    pub settled_agents: Option<usize>,
 }
 
 impl RunResult {
@@ -417,6 +512,8 @@ impl RunResult {
             assumptions: prepared.request.assumptions,
             fault_report: FaultReport::default(),
             peak_whiteboard_bits: None,
+            final_positions: None,
+            settled_agents: None,
         }
     }
 
@@ -540,6 +637,7 @@ pub const fn requires_rooted_start(algorithm: Algorithm) -> bool {
             | Algorithm::P1Tree
             | Algorithm::RootedAsync
             | Algorithm::RootedDisp
+            | Algorithm::FaultTolerantDisp
     )
 }
 
@@ -637,6 +735,8 @@ pub fn algorithm_label(algorithm: Algorithm) -> &'static str {
         Algorithm::LeaderElection => "leader_election",
         Algorithm::Rendezvous => "rendezvous",
         Algorithm::RandomWalkDisp => "random_walk_disp",
+        Algorithm::FaultTolerantDisp => "fault_tolerant_disp",
+        Algorithm::DynamicDisp => "dynamic_disp",
     }
 }
 
@@ -676,7 +776,9 @@ pub fn algorithm_kind(algorithm: Algorithm) -> &'static str {
         | Algorithm::RootedDisp
         | Algorithm::GeneralDisp
         | Algorithm::LeaderElection
-        | Algorithm::Rendezvous => "paper",
+        | Algorithm::Rendezvous
+        | Algorithm::FaultTolerantDisp
+        | Algorithm::DynamicDisp => "paper",
         Algorithm::RandomWalkDisp => "reference",
     }
 }

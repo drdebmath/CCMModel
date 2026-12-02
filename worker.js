@@ -68,10 +68,11 @@ self.onmessage = async ({ data }) => {
         const job = data.jobs[i];
         // A job may name its own algorithm; the schedule comparison does.
         const name = job.algorithm ?? data.algorithm;
-        if (name === 'random_walk') {
-          // RandomWalkDisp is not Drop-and-Freeze: it runs through its own
-          // engine, with replay off because a sweep keeps only the end state.
-          results.push(sweepWalk(job, i));
+        if (name in WALK_ALGORITHMS) {
+          // The survey-model algorithms are not Drop-and-Freeze: they run
+          // through their own engine, with replay off because a sweep keeps
+          // only the end state.
+          results.push(sweepWalk(job, i, name));
           if ((i + 1) % 8 === 0 || i + 1 === data.jobs.length) {
             self.postMessage({ type: 'sweep-progress', done: i + 1, total: data.jobs.length });
           }
@@ -147,7 +148,7 @@ self.onmessage = async ({ data }) => {
 // One simulation on the prepared inputs in `data`, as typed arrays the main
 // thread reads without copying.
 function runOne(name, data) {
-  if (name === 'random_walk') return runWalk(data);
+  if (name in WALK_ALGORITHMS) return runWalk(data, name);
   const traceMode = data.traceMode === 'full'
     ? wasm.TraceMode.Full
     : data.traceMode === 'bounded' ? wasm.TraceMode.Bounded : wasm.TraceMode.Off;
@@ -192,7 +193,12 @@ function runOne(name, data) {
 // RandomWalkDisp, the reference algorithm for the assumption axes. It has no
 // trace to decode: the engine reports every round's state in dense arrays,
 // which the page turns into frames.
-function applyModel(simulation, model) {
+// The algorithms the walk engine runs, by the code `WalkSimulation.set_algorithm` takes: the random walk,
+// crash-tolerant DFS dispersion (Pattanayak et al. 2021) and dynamic-graph dispersion (Kshemkalyani et al. 2020).
+const WALK_ALGORITHMS = { random_walk: 0, fault_tolerant: 1, dynamic: 2 };
+
+function applyModel(simulation, model, name) {
+  simulation.set_algorithm(WALK_ALGORITHMS[name] ?? 0);
   simulation.set_dynamics(model.dynamics ?? 0, model.period ?? 3);
   simulation.set_faults(model.faults ?? 0, model.faultCount ?? 1);
   simulation.set_communication(model.comm ?? 1, model.hops ?? 2);
@@ -203,14 +209,14 @@ function applyModel(simulation, model) {
 
 // One point of a sweep under RandomWalkDisp: the end state and the totals, with
 // no frames kept.
-function sweepWalk(job, index) {
+function sweepWalk(job, index, name) {
   const model = job.model ?? {};
   const simulation = new wasm.WalkSimulation(
     job.nodeCount, new Uint32Array(job.edges), new Uint32Array(job.starts),
     Boolean(model.directed), Boolean(model.oriented), BigInt(job.seed ?? index), BigInt(job.roundLimit),
   );
   try {
-    applyModel(simulation, model);
+    applyModel(simulation, model, name);
     simulation.set_replay(false);
     const output = simulation.run();
     try {
@@ -229,14 +235,14 @@ function sweepWalk(job, index) {
   }
 }
 
-function runWalk(data) {
+function runWalk(data, name) {
   const model = data.model ?? {};
   const simulation = new wasm.WalkSimulation(
     data.nodeCount, new Uint32Array(data.edges), new Uint32Array(data.starts),
     Boolean(model.directed), Boolean(model.oriented), BigInt(data.scheduleSeed ?? 0), BigInt(data.roundLimit),
   );
   try {
-    applyModel(simulation, model);
+    applyModel(simulation, model, name);
     const output = simulation.run();
     try {
       const frames = output.frames();

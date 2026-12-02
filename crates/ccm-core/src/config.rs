@@ -27,6 +27,14 @@ pub enum Algorithm {
     /// Byzantine faults, bounded communication, whiteboards, anonymous or
     /// homonymous agents, labelled nodes, and more agents than nodes.
     RandomWalkDisp,
+    /// Crash-tolerant DFS dispersion that restarts when a crash destroys the
+    /// search state (Pattanayak, Sharma and Mandal, ICDCN 2021 Adjunct).
+    /// Rooted, static, undirected, crash faults only.
+    FaultTolerantDisp,
+    /// Dispersion on 1-interval connected dynamic graphs with global
+    /// communication and 1-neighbourhood knowledge (Kshemkalyani, Molla and
+    /// Sharma, ICDCS 2020): one new node is occupied every round.
+    DynamicDisp,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

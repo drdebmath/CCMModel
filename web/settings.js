@@ -5,7 +5,8 @@
  * identifiers and faults, and timing. The classic algorithms are defined in one model (a static,
  * undirected graph, agents that talk only when they share a node, unique IDs, no faults); an axis they do
  * not vary is shown as a fixed row, so the assumption stays visible. `random_walk` (the reference
- * algorithm of the survey axes) varies them all.
+ * algorithm of the survey axes) varies them all; `fault_tolerant` (Pattanayak et al. 2021) and `dynamic`
+ * (Kshemkalyani et al. 2020) are written for one model each and lock the axes it fixes.
  *
  * Every setting is sent to the Rust application (`on_setting`) as text under its key; the keys are the ones
  * the application reads (crates/ccm-web/src/lib.rs `read_config`, `read_model`). */
@@ -25,13 +26,18 @@ export const ALGORITHMS = [
   ]],
   ["Survey model", [
     ["random_walk", "Random walk dispersion"],
+    ["fault_tolerant", "Crash-tolerant DFS dispersion"],
+    ["dynamic", "Dynamic-graph dispersion"],
   ]],
 ];
 export const ALGORITHM_KEYS = ALGORITHMS.flatMap(([, list]) => list.map(([key]) => key));
 export const ALGORITHM_NAMES = Object.fromEntries(ALGORITHMS.flatMap(([, list]) => list));
 
 /** Algorithms that start every agent at node 0. */
-export const ROOTED_ONLY = ["help", "p1tree", "rooted", "rooted_async"];
+export const ROOTED_ONLY = ["help", "p1tree", "rooted", "rooted_async", "fault_tolerant"];
+
+/** The algorithms written against the survey's assumption axes: they run through one engine and show the model panels. */
+export const MODEL_ALGORITHMS = ["random_walk", "fault_tolerant", "dynamic"];
 
 const FAMILIES = [
   ["path", "Path"], ["cycle", "Cycle"], ["star", "Star"], ["complete", "Complete"], ["tree", "Tree (k-ary)"],
@@ -45,8 +51,8 @@ const PLACEMENTS = [
   ["click", "Click on the graph"], ["dispersed", "One agent per node"],
 ];
 
-const walk = (v) => v.algorithm === "random_walk";
-const classic = (v) => v.algorithm !== "random_walk";
+const walk = (v) => MODEL_ALGORITHMS.includes(v.algorithm);
+const classic = (v) => !MODEL_ALGORITHMS.includes(v.algorithm);
 
 export const SCHEMA = {
   TABS: [["setup", "Setup"], ["model", "Model"], ["view", "View"]],
@@ -59,7 +65,7 @@ export const SCHEMA = {
     { id: "identity", label: "Agents, IDs & faults", tab: "model", showIf: walk },
     { id: "timing", label: "Timing", tab: "model" },
     { id: "assumptions", label: "Model assumptions", tab: "model", showIf: classic,
-      describe: () => "This algorithm is defined in the classic model. Choose Random walk dispersion to vary these axes." },
+      describe: () => "This algorithm is defined in the classic model. Choose Random walk dispersion, Crash-tolerant DFS dispersion or Dynamic-graph dispersion to vary these axes." },
     { id: "view", label: "Show on the canvas", tab: "view" },
     { id: "playback", label: "Playback", tab: "view" },
   ],
@@ -108,7 +114,8 @@ export const SCHEMA = {
 
     /* ----------------------------------------------- dynamics & direction */
     { key: "dynamics", group: "dynamics", label: "Graph over time", kind: "select", value: "static",
-      options: [["static", "Static"], ["1-interval", "1-interval connected"], ["periodic", "Periodic"]],
+      options: (v) => [["static", "Static"], ["1-interval", "1-interval connected"], ["periodic", "Periodic"]]
+        .filter(([k]) => v.algorithm === "dynamic" ? k !== "periodic" : v.algorithm !== "fault_tolerant" || k === "static"),
       hint: "Static: every edge is always there. 1-interval connected: each round the adversary may remove edges, but the graph stays connected. Periodic: every edge has its own period." },
     { key: "period", group: "dynamics", parent: "dynamics", label: "Period", kind: "range", min: 2, max: 20, step: 1, value: 3,
       hint: "Rounds in one cycle of a periodic edge.", showIf: (v) => v.dynamics === "periodic" },
@@ -136,7 +143,8 @@ export const SCHEMA = {
       options: [["unique", "Unique"], ["homonymous", "Homonymous: shared"], ["anonymous", "Anonymous: none"]],
       hint: "Unique: every agent has its own number. Homonymous: agents share numbers. Anonymous: they have none." },
     { key: "faults", group: "identity", label: "Faults", kind: "select", value: "none",
-      options: [["none", "None"], ["crash", "Crash"], ["weak-byzantine", "Weak Byzantine"], ["strong-byzantine", "Strong Byzantine"]],
+      options: (v) => [["none", "None"], ["crash", "Crash"], ["weak-byzantine", "Weak Byzantine"], ["strong-byzantine", "Strong Byzantine"]]
+        .filter(([k]) => v.algorithm === "fault_tolerant" ? k === "none" || k === "crash" : v.algorithm !== "dynamic" || k === "none"),
       hint: "A crashed agent halts for good where it stands. A Byzantine agent wanders and claims every node it passes is taken." },
     { key: "faultCount", group: "identity", parent: "faults", label: "Faulty agents", kind: "range", min: 1, max: 20, step: 1, value: 1,
       showIf: (v) => v.faults !== "none" },

@@ -32,6 +32,8 @@ question (its arrows are the answers), dashed = a helper the step calls.
 - [Leader election](#leader-election) — `ccm-algorithms`
 - [GeneralDisp](#generaldisp) — `ccm-algorithms`
 - [Rendezvous](#rendezvous) — `ccm-algorithms`
+- [FaultTolerantDisp](#faulttolerantdisp) — `ccm-algorithms`
+- [DynamicDisp](#dynamicdisp) — `ccm-algorithms`
 
 ---
 
@@ -4927,6 +4929,609 @@ pub const fn symbol(label: u32, index: u32) -> Option<bool> {
             self.recorder,
         ))
     }
+```
+
+
+---
+
+## FaultTolerantDisp
+
+Crash-tolerant dispersion by a depth-first search that restarts, after Pattanayak, Sharma and Mandal, *Dispersion of Mobile Robots Tolerating Faults* (ICDCN 2021 Adjunct). Mobility Matters lists it as the first crash-tolerant dispersion on arbitrary graphs: a rooted start, up to `f ≤ k` crashes, `O(f · min(m, kΔ))` rounds and `O(log(k + Δ))` bits per agent. The paper's pseudocode was not available: the rules here are this repository's reading of the catalogue entry (a DFS that restarts whenever the agent carrying the traversal state crashes).
+
+The unsettled agents walk as one group. The lowest-ID agent settles on every node that holds no settled agent, and keeps that node's search state: the **epoch** of its last visit, the port to its DFS parent and the next port to try. Backtracking into a node whose settled agent crashed finds the state gone; that node becomes the root of a new epoch, whose search adopts every settled node it meets and settles the group on the rest.
+
+```mermaid
+flowchart TD
+    classDef k_entry fill:#e8eaff,stroke:#5b6cf0,color:#111,stroke-width:1.5px
+    classDef k_step fill:#ffffff,stroke:#8b98b3,color:#111
+    classDef k_decision fill:#fff4dc,stroke:#c98a12,color:#111
+    classDef k_end fill:#ddf6ef,stroke:#0f9e82,color:#111,stroke-width:1.5px
+    classDef k_aside fill:#f6f7fa,stroke:#8b98b3,color:#333,stroke-dasharray:4 3
+    subgraph lane0["Start"]
+        start(["Run the search<br/><small>simulate_observed()</small>"])
+        check["Is it the paper's model?<br/><small>preflight()</small>"]
+    end
+    subgraph lane1["Each round"]
+        round["One round<br/><small>simulate_observed()</small>"]
+        crash["Crashes of this round<br/><small>Search::crash()</small>"]
+        step{"Where did the group arrive?<br/><small>Search::step()</small>"}
+        settle["Settle (or adopt) this node<br/><small>Search::settle()</small>"]
+        restart["State lost: new epoch<br/><small>epoch += 1</small>"]
+        explore["Next port, back, or new epoch<br/><small>Search::explore()</small>"]
+        move["Move the group<br/><small>Search::move_group()</small>"]
+    end
+    subgraph lane2["Stop?"]
+        done{"Every live agent settled?<br/><small>pending() == 0</small>"}
+        completed(["Dispersed<br/><small>Termination::Completed</small>"])
+        limit{"Round limit reached?<br/><small>rounds ≥ limit</small>"}
+        stopped(["Stopped<br/><small>RoundLimitReached</small>"])
+    end
+    start --> check
+    check --> round
+    round -. "crash round" .-> crash
+    round --> step
+    step -- "forward, new node" --> settle
+    step -- "back, state lost" --> restart
+    step -- "otherwise" --> explore
+    settle --> explore
+    restart --> explore
+    explore --> move
+    move --> done
+    done -- "yes" --> completed
+    done -- "no" --> limit
+    limit -- "yes" --> stopped
+    limit -- "no: next round" --> round
+    class start k_entry
+    class check k_step
+    class round k_step
+    class crash k_aside
+    class step k_decision
+    class settle k_step
+    class restart k_step
+    class explore k_step
+    class move k_step
+    class done k_decision
+    class completed k_end
+    class limit k_decision
+    class stopped k_end
+```
+
+**Notes**
+
+- `preflight` refuses what the algorithm has no guarantee for: Byzantine faults, a dynamic or directed graph, no face-to-face communication, agents that are not uniquely identified, and any start that is not rooted.
+- Crashes happen in the first rounds, so a run has at most `f + 2` epochs, each walking every edge at most twice: `default_round_limit` is that bound.
+
+### Code
+
+`simulate_observed` — [crates/ccm-algorithms/src/fault_tolerant_disp.rs:229](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/fault_tolerant_disp.rs#L229-L300)
+
+```rust
+/// [`simulate`], calling `observer` with the state before the first round and
+/// after each round. The observer cannot change the run.
+///
+/// # Errors
+///
+/// As [`simulate`].
+pub fn simulate_observed<M: Metrics>(
+    graph: &PortGraph,
+    starts: &[NodeId],
+    model: &ModelAssumptions,
+    seed: u64,
+    limit: u64,
+    mut metrics: M,
+    observer: &mut dyn FnMut(&RoundView<'_>),
+) -> Result<(WalkResult, M), FaultTolerantError> {
+    preflight(graph, starts, model)?;
+    let agents = starts.len();
+    let faulty = if model.faults.is_crash() {
+        model.faults.faulty_agents(agents, seed)
+    } else {
+        Vec::new()
+    };
+    let mut search = Search::new(graph, starts);
+    let mut crashed = 0;
+    let mut rounds = 0;
+    search.observe(0, observer);
+    let termination = loop {
+        if search.pending() == 0 {
+            break Termination::Completed;
+        }
+        if rounds >= limit {
+            break Termination::RoundLimitReached { limit };
+        }
+        rounds += 1;
+        metrics.macro_round();
+        metrics.logical_rounds(RoundKind::Movement, 1);
+        for agent in &faulty {
+            let index = agent.index();
+            if search.role[index] == Role::Honest
+                && ccm_core::FaultModel::crash_round(*agent, seed) == rounds
+            {
+                search.crash(index);
+                crashed += 1;
+            }
+        }
+        if search.pending() > 0 {
+            search.step(&mut metrics);
+        }
+        metrics.observe_state(search.pending(), 0, search.settled_count());
+        search.observe(rounds, observer);
+    };
+    let result = WalkResult {
+        termination,
+        agents: (0..agents)
+            .map(|index| WalkAgent {
+                id: AgentId(u32::try_from(index).unwrap_or(u32::MAX)),
+                node: search.position[index],
+                settled: search.settled[index],
+                role: search.role[index],
+            })
+            .collect(),
+        rounds,
+        faults: FaultReport {
+            configured: faulty.len(),
+            crashed,
+            byzantine: 0,
+        },
+        peak_whiteboard_bits: 0,
+        settled: search.settled_count(),
+    };
+    Ok((result, metrics))
+}
+```
+
+`preflight` — [crates/ccm-algorithms/src/fault_tolerant_disp.rs:124](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/fault_tolerant_disp.rs#L124-L168)
+
+```rust
+/// Checks a run's inputs without starting it: the model preconditions of the
+/// algorithm and the consistency of the request.
+///
+/// # Errors
+///
+/// Returns the first precondition the request violates.
+pub fn preflight(
+    graph: &PortGraph,
+    starts: &[NodeId],
+    model: &ModelAssumptions,
+) -> Result<(), FaultTolerantError> {
+    let nodes = graph.node_count();
+    let agents = starts.len();
+    if agents == 0 {
+        return Err(FaultTolerantError::NoAgents);
+    }
+    model
+        .validate(agents)
+        .map_err(FaultTolerantError::Configuration)?;
+    if let Some(&bad) = starts.iter().find(|node| node.index() >= nodes) {
+        return Err(FaultTolerantError::InvalidStart(bad));
+    }
+    if agents > nodes {
+        return Err(FaultTolerantError::TooManyAgents { agents, nodes });
+    }
+    if starts.iter().any(|&node| node != starts[0]) {
+        return Err(FaultTolerantError::NotRooted);
+    }
+    if model.faults.is_byzantine() {
+        return Err(FaultTolerantError::ByzantineFaults(model.faults));
+    }
+    if model.direction == EdgeDirection::Directed || graph.is_directed() {
+        return Err(FaultTolerantError::Directed);
+    }
+    if !model.dynamics.is_static() {
+        return Err(FaultTolerantError::NotStatic(model.dynamics));
+    }
+    if model.communication == CommunicationModel::None {
+        return Err(FaultTolerantError::NeedsCommunication);
+    }
+    if model.agent_ids != AgentIdModel::Unique {
+        return Err(FaultTolerantError::NeedsUniqueIds(model.agent_ids));
+    }
+    Ok(())
+}
+```
+
+`crash` — [crates/ccm-algorithms/src/fault_tolerant_disp.rs:338](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/fault_tolerant_disp.rs#L338-L349)
+
+```rust
+    /// A crash: the agent halts in place. A settled agent takes its node's
+    /// search state with it.
+    fn crash(&mut self, agent: usize) {
+        self.role[agent] = Role::Crashed;
+        if self.settled[agent] {
+            self.settled[agent] = false;
+            let node = self.position[agent].index();
+            if self.holder[node] == Some(agent) {
+                self.holder[node] = None;
+            }
+        }
+    }
+```
+
+`step` — [crates/ccm-algorithms/src/fault_tolerant_disp.rs:368](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/fault_tolerant_disp.rs#L368-L417)
+
+```rust
+    /// One round of the group: handle the arrival, then take one edge.
+    fn step<M: Metrics>(&mut self, metrics: &mut M) {
+        let Some(leader) = self.leader() else { return };
+        let node = self.position[leader];
+        let here = self.holder[node.index()];
+        let keeper = match (self.phase, here) {
+            (Phase::Forward { arrival }, None) => {
+                self.settle(leader, arrival, metrics);
+                leader
+            }
+            (Phase::Forward { arrival }, Some(keeper)) => {
+                if self.state[keeper].epoch == self.epoch {
+                    let Some(back) = arrival else {
+                        // The search's own root: explore it.
+                        return self.explore(keeper, node, metrics);
+                    };
+                    // Already visited in this epoch: bounce back.
+                    return self.move_group(node, back, Phase::Back, metrics);
+                }
+                // A settled agent of an older epoch: adopt its node.
+                self.state[keeper] = NodeState {
+                    epoch: self.epoch,
+                    parent: arrival,
+                    next: 0,
+                };
+                keeper
+            }
+            (Phase::Back, Some(keeper)) if self.state[keeper].epoch == self.epoch => keeper,
+            (Phase::Back, here) => {
+                // The state of this node was lost with a crash: this node
+                // becomes the root of a new epoch.
+                self.epoch += 1;
+                if let Some(keeper) = here {
+                    self.state[keeper] = NodeState {
+                        epoch: self.epoch,
+                        parent: None,
+                        next: 0,
+                    };
+                    keeper
+                } else {
+                    self.settle(leader, None, metrics);
+                    leader
+                }
+            }
+        };
+        if self.pending() == 0 {
+            return;
+        }
+        self.explore(keeper, node, metrics);
+    }
+```
+
+`settle` — [crates/ccm-algorithms/src/fault_tolerant_disp.rs:357](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/fault_tolerant_disp.rs#L357-L366)
+
+```rust
+    fn settle<M: Metrics>(&mut self, leader: usize, parent: Option<PortId>, metrics: &mut M) {
+        self.settled[leader] = true;
+        self.holder[self.position[leader].index()] = Some(leader);
+        self.state[leader] = NodeState {
+            epoch: self.epoch,
+            parent,
+            next: 0,
+        };
+        metrics.settlement();
+    }
+```
+
+`explore` — [crates/ccm-algorithms/src/fault_tolerant_disp.rs:419](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/fault_tolerant_disp.rs#L419-L445)
+
+```rust
+    /// Takes the next unexplored port of `node`, or goes back to the parent, or
+    /// (at a root with agents left) starts a new epoch.
+    fn explore<M: Metrics>(&mut self, keeper: usize, node: NodeId, metrics: &mut M) {
+        let degree = self.graph.degree(node).unwrap_or(0);
+        for _ in 0..2 {
+            let state = &mut self.state[keeper];
+            while state.next < degree && Some(PortId(state.next)) == state.parent {
+                state.next += 1;
+            }
+            if state.next < degree {
+                let port = PortId(state.next);
+                state.next += 1;
+                return self.move_group(node, port, Phase::Forward { arrival: None }, metrics);
+            }
+            if let Some(parent) = state.parent {
+                return self.move_group(node, parent, Phase::Back, metrics);
+            }
+            // A root that has tried every port: a settled agent crashed
+            // behind the search. Search again.
+            self.epoch += 1;
+            self.state[keeper] = NodeState {
+                epoch: self.epoch,
+                parent: None,
+                next: 0,
+            };
+        }
+    }
+```
+
+`move_group` — [crates/ccm-algorithms/src/fault_tolerant_disp.rs:447](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/fault_tolerant_disp.rs#L447-L477)
+
+```rust
+    /// Moves every unsettled agent through `port`. For a forward move the
+    /// arrival port is the far end's port of the edge.
+    fn move_group<M: Metrics>(
+        &mut self,
+        from: NodeId,
+        port: PortId,
+        phase: Phase,
+        metrics: &mut M,
+    ) {
+        let Some(edge) = self.graph.traverse(from, port) else {
+            return;
+        };
+        let mut moved: usize = 0;
+        for agent in 0..self.position.len() {
+            if self.role[agent] == Role::Honest && !self.settled[agent] {
+                self.position[agent] = edge.neighbor;
+                moved += 1;
+            }
+        }
+        metrics.agent_moves(u64::try_from(moved).unwrap_or(u64::MAX));
+        metrics.group_move(moved);
+        self.phase = match phase {
+            Phase::Forward { .. } => Phase::Forward {
+                arrival: Some(edge.remote_port),
+            },
+            Phase::Back => {
+                metrics.backtrack();
+                Phase::Back
+            }
+        };
+    }
+```
+
+
+---
+
+## DynamicDisp
+
+Dispersion on a 1-interval connected dynamic graph with global communication and 1-neighbourhood knowledge, after Kshemkalyani, Molla and Sharma, *Efficient Dispersion of Mobile Robots on Dynamic Graphs* (ICDCS 2020). Mobility Matters lists it as solvable in `Θ(k)` rounds with `Θ(log k)` bits, and impossible with only local communication for `k ≥ 5`. The paper's pseudocode was not available: the model and the guarantee are the paper's, the move rule is this repository's own realisation of the progress argument.
+
+Every round all agents compute the same plan. From the nodes holding two or more agents they search the round's present edges, through occupied nodes only, for the nearest empty node. Along that path each node sends one agent forward: every node stays occupied and the empty node fills, so the occupied set grows by exactly one each round and dispersion takes at most `k − 1` rounds.
+
+```mermaid
+flowchart TD
+    classDef k_entry fill:#e8eaff,stroke:#5b6cf0,color:#111,stroke-width:1.5px
+    classDef k_step fill:#ffffff,stroke:#8b98b3,color:#111
+    classDef k_decision fill:#fff4dc,stroke:#c98a12,color:#111
+    classDef k_end fill:#ddf6ef,stroke:#0f9e82,color:#111,stroke-width:1.5px
+    classDef k_aside fill:#f6f7fa,stroke:#8b98b3,color:#333,stroke-dasharray:4 3
+    subgraph lane0["Start"]
+        start(["Run the dispersion<br/><small>simulate_observed()</small>"])
+        check["Is it the paper's model?<br/><small>preflight()</small>"]
+    end
+    subgraph lane1["Each round"]
+        done{"Every node holds at most one agent?<br/><small>occupied ≤ 1</small>"}
+        completed(["Dispersed<br/><small>Termination::Completed</small>"])
+        snapshot["This round's edges<br/><small>EdgeDynamics::snapshot()</small>"]
+        path["Nearest empty node<br/><small>augmenting_path()</small>"]
+        move["Each node on the path sends one agent<br/><small>simulate_observed()</small>"]
+    end
+    subgraph lane2["Stop?"]
+        limit{"Round limit reached?<br/><small>rounds ≥ limit</small>"}
+        stopped(["Stopped<br/><small>RoundLimitReached</small>"])
+    end
+    start --> check
+    check --> done
+    done -- "yes" --> completed
+    done -- "no" --> snapshot
+    snapshot --> path
+    path --> move
+    move --> limit
+    limit -- "yes" --> stopped
+    limit -- "no: next round" --> done
+    class start k_entry
+    class check k_step
+    class done k_decision
+    class completed k_end
+    class snapshot k_step
+    class path k_step
+    class move k_step
+    class limit k_decision
+    class stopped k_end
+```
+
+**Notes**
+
+- `preflight` refuses the models the paper proves impossible or does not cover: local or h-hop communication, anonymous nodes (no 1-neighbourhood knowledge), a periodic graph that need not be connected in any round, faults, and directed graphs.
+
+### Code
+
+`simulate_observed` — [crates/ccm-algorithms/src/dynamic_disp.rs:202](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/dynamic_disp.rs#L202-L281)
+
+```rust
+/// [`simulate`], calling `observer` with the state before the first round and
+/// after each round. The observer cannot change the run.
+///
+/// # Errors
+///
+/// As [`simulate`].
+pub fn simulate_observed<M: Metrics>(
+    graph: &PortGraph,
+    starts: &[NodeId],
+    model: &ModelAssumptions,
+    seed: u64,
+    limit: u64,
+    mut metrics: M,
+    observer: &mut dyn FnMut(&RoundView<'_>),
+) -> Result<(WalkResult, M), DynamicError> {
+    preflight(graph, starts, model)?;
+    let agents = starts.len();
+    let mut position = starts.to_vec();
+    let mut occupied = occupancy(graph.node_count(), &position);
+    let roles = vec![Role::Honest; agents];
+    let mut rounds = 0;
+    let mut settled = alone(&position, &occupied);
+    observe(0, &position, &settled, &roles, observer);
+    let termination = loop {
+        if occupied.iter().all(|&count| count <= 1) {
+            break Termination::Completed;
+        }
+        if rounds >= limit {
+            break Termination::RoundLimitReached { limit };
+        }
+        rounds += 1;
+        metrics.macro_round();
+        metrics.logical_rounds(RoundKind::Movement, 1);
+        let snapshot = model.dynamics.snapshot(graph, seed, rounds);
+        let path = augmenting_path(graph, &snapshot, &occupied);
+        // Everyone computed the same path; the movers go together.
+        let mut moves: Vec<(usize, NodeId)> = Vec::new();
+        for &(node, port) in &path {
+            let Some(edge) = snapshot.traverse(node, port) else {
+                continue;
+            };
+            // At the crowded start the highest ID leaves; elsewhere the node
+            // holds a single agent.
+            if let Some(agent) = (0..agents).rev().find(|&agent| position[agent] == node) {
+                moves.push((agent, edge.neighbor));
+            }
+        }
+        metrics.agent_moves(moves.len() as u64);
+        for (agent, to) in moves {
+            position[agent] = to;
+        }
+        occupied = occupancy(graph.node_count(), &position);
+        settled = alone(&position, &occupied);
+        metrics.observe_state(
+            occupied.iter().map(|&c| c.saturating_sub(1)).sum(),
+            0,
+            occupied.iter().filter(|&&c| c == 1).count(),
+        );
+        observe(rounds, &position, &settled, &roles, observer);
+    };
+    for _ in 0..settled.iter().filter(|&&s| s).count() {
+        metrics.settlement();
+    }
+    let result = WalkResult {
+        termination,
+        agents: (0..agents)
+            .map(|index| WalkAgent {
+                id: AgentId(u32::try_from(index).unwrap_or(u32::MAX)),
+                node: position[index],
+                settled: settled[index],
+                role: Role::Honest,
+            })
+            .collect(),
+        rounds,
+        faults: FaultReport::default(),
+        peak_whiteboard_bits: 0,
+        settled: settled.iter().filter(|&&s| s).count(),
+    };
+    Ok((result, metrics))
+}
+```
+
+`preflight` — [crates/ccm-algorithms/src/dynamic_disp.rs:130](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/dynamic_disp.rs#L130-L177)
+
+```rust
+/// Checks a run's inputs without starting it: the model preconditions of the
+/// algorithm and the consistency of the request.
+///
+/// # Errors
+///
+/// Returns the first precondition the request violates.
+pub fn preflight(
+    graph: &PortGraph,
+    starts: &[NodeId],
+    model: &ModelAssumptions,
+) -> Result<(), DynamicError> {
+    let nodes = graph.node_count();
+    let agents = starts.len();
+    if agents == 0 {
+        return Err(DynamicError::NoAgents);
+    }
+    model
+        .validate(agents)
+        .map_err(DynamicError::Configuration)?;
+    if let Some(&bad) = starts.iter().find(|node| node.index() >= nodes) {
+        return Err(DynamicError::InvalidStart(bad));
+    }
+    if agents > nodes {
+        return Err(DynamicError::TooManyAgents { agents, nodes });
+    }
+    if model.direction == EdgeDirection::Directed || graph.is_directed() {
+        return Err(DynamicError::Directed);
+    }
+    if !graph.is_weakly_connected() {
+        return Err(DynamicError::NotConnected);
+    }
+    if matches!(model.dynamics, EdgeDynamics::Periodic { .. }) {
+        return Err(DynamicError::NotConnectedEveryRound(model.dynamics));
+    }
+    if model.communication != CommunicationModel::Global {
+        return Err(DynamicError::NeedsGlobalCommunication(model.communication));
+    }
+    if model.node_ids != NodeIdModel::Labelled {
+        return Err(DynamicError::NeedsNeighbourhoodKnowledge);
+    }
+    if model.agent_ids != AgentIdModel::Unique {
+        return Err(DynamicError::NeedsUniqueIds(model.agent_ids));
+    }
+    if model.faults != FaultModel::None {
+        return Err(DynamicError::Faults(model.faults));
+    }
+    Ok(())
+}
+```
+
+`augmenting_path` — [crates/ccm-algorithms/src/dynamic_disp.rs:315](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/dynamic_disp.rs#L315-L363)
+
+```rust
+/// The shortest path, through occupied nodes, from a crowded node to an empty
+/// one over this round's present edges: for each node on the path but the
+/// last, the port it sends one agent through. Empty only when no empty node is
+/// reachable, which a connected round never allows while some node is crowded.
+///
+/// Every edge it looks at touches an occupied node, so it uses exactly what
+/// global communication plus 1-neighbourhood knowledge gives the agents.
+fn augmenting_path(
+    graph: &PortGraph,
+    snapshot: &ccm_core::Snapshot<'_>,
+    occupied: &[usize],
+) -> Vec<(NodeId, PortId)> {
+    let nodes = graph.node_count();
+    // For each reached node: the node and port it was reached through.
+    let mut via: Vec<Option<(NodeId, PortId)>> = vec![None; nodes];
+    let mut seen = vec![false; nodes];
+    let mut queue = VecDeque::new();
+    for node in 0..nodes {
+        if occupied[node] >= 2 {
+            seen[node] = true;
+            queue.push_back(NodeId(u32::try_from(node).unwrap_or(u32::MAX)));
+        }
+    }
+    while let Some(node) = queue.pop_front() {
+        for port in snapshot.present_ports(node) {
+            let Some(edge) = snapshot.traverse(node, port) else {
+                continue;
+            };
+            let next = edge.neighbor;
+            if seen[next.index()] {
+                continue;
+            }
+            seen[next.index()] = true;
+            via[next.index()] = Some((node, port));
+            if occupied[next.index()] == 0 {
+                let mut path = Vec::new();
+                let mut at = next;
+                while let Some((from, through)) = via[at.index()] {
+                    path.push((from, through));
+                    at = from;
+                }
+                path.reverse();
+                return path;
+            }
+            queue.push_back(next);
+        }
+    }
+    Vec::new()
+}
 ```
 
 ---

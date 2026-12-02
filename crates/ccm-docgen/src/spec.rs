@@ -2097,4 +2097,315 @@ pub static CHARTS: &[Chart] = &[
             e("limit", "round", Some("no: next round"), Outer(1)),
         ],
     },
+    // ------------------------------------------------------ Fault-tolerant DFS
+    Chart {
+        id: "fault-tolerant",
+        title: "FaultTolerantDisp",
+        short: "Crash-tolerant DFS dispersion: restart the search when a crash destroys its state",
+        crate_name: "ccm-algorithms",
+        source: "crates/ccm-algorithms/src/fault_tolerant_disp.rs",
+        intro: &[
+            "Crash-tolerant dispersion by a depth-first search that restarts, after Pattanayak, \
+             Sharma and Mandal, *Dispersion of Mobile Robots Tolerating Faults* (ICDCN 2021 \
+             Adjunct). Mobility Matters lists it as the first crash-tolerant dispersion on \
+             arbitrary graphs: a rooted start, up to `f ≤ k` crashes, `O(f · min(m, kΔ))` rounds \
+             and `O(log(k + Δ))` bits per agent. The paper's pseudocode was not available: the \
+             rules here are this repository's reading of the catalogue entry (a DFS that restarts \
+             whenever the agent carrying the traversal state crashes).",
+            "The unsettled agents walk as one group. The lowest-ID agent settles on every node \
+             that holds no settled agent, and keeps that node's search state: the **epoch** of \
+             its last visit, the port to its DFS parent and the next port to try. Backtracking \
+             into a node whose settled agent crashed finds the state gone; that node becomes the \
+             root of a new epoch, whose search adopts every settled node it meets and settles the \
+             group on the rest.",
+        ],
+        notes: &[
+            "`preflight` refuses what the algorithm has no guarantee for: Byzantine faults, a \
+             dynamic or directed graph, no face-to-face communication, agents that are not \
+             uniquely identified, and any start that is not rooted.",
+            "Crashes happen in the first rounds, so a run has at most `f + 2` epochs, each walking \
+             every edge at most twice: `default_round_limit` is that bound.",
+        ],
+        lanes: Lanes::Rows(&[
+            ("Start", 0.0, 1.0),
+            ("Each round", 2.0, 6.0),
+            ("Stop?", 7.0, 8.0),
+        ]),
+        nodes: &[
+            node(
+                "start",
+                "Run the search",
+                "simulate_observed()",
+                (0.0, 0.0),
+                Entry,
+                Some("simulate_observed"),
+                "Takes the graph, the start nodes, the model, the seed and the round limit, and \
+                 reports the state before the first round and after every round.",
+            ),
+            node(
+                "check",
+                "Is it the paper's model?",
+                "preflight()",
+                (0.0, 1.0),
+                Step,
+                Some("preflight"),
+                "Refuses a start that is not rooted, more agents than nodes, Byzantine faults, a \
+                 non-static or directed graph, no communication and non-unique IDs, before any \
+                 round runs.",
+            ),
+            node(
+                "round",
+                "One round",
+                "simulate_observed()",
+                (0.0, 2.0),
+                Step,
+                Some("simulate_observed"),
+                "Counts the round, applies this round's crashes, then lets the group act once.",
+            ),
+            node(
+                "crash",
+                "Crashes of this round",
+                "Search::crash()",
+                (1.8, 2.0),
+                Aside,
+                Some("crash"),
+                "A crashed agent halts where it stands. A settled one takes its node's search \
+                 state with it.",
+            ),
+            node(
+                "step",
+                "Where did the group arrive?",
+                "Search::step()",
+                (0.0, 3.0),
+                Decision,
+                Some("step"),
+                "Forward onto a node with no settled agent: settle. Forward onto a node of an \
+                 older epoch: adopt it. Forward onto a node already visited this epoch: go back. \
+                 Back into a node whose state is gone: start a new epoch there.",
+            ),
+            node(
+                "settle",
+                "Settle (or adopt) this node",
+                "Search::settle()",
+                (-1.8, 4.0),
+                Step,
+                Some("settle"),
+                "The lowest-ID unsettled agent settles and records the epoch, the parent port and \
+                 the next port to try. An adopted node rewrites those three values.",
+            ),
+            node(
+                "restart",
+                "State lost: new epoch",
+                "epoch += 1",
+                (1.8, 4.0),
+                Step,
+                None,
+                "Backtracking into a node with no live settled agent means a crash destroyed the \
+                 search state. This node becomes the root of a fresh search.",
+            ),
+            node(
+                "explore",
+                "Next port, back, or new epoch",
+                "Search::explore()",
+                (0.0, 5.0),
+                Step,
+                Some("explore"),
+                "Takes the next port that is not the parent's. With every port tried it goes back \
+                 to the parent, and a root that has tried them all while agents are still \
+                 unsettled starts a new epoch.",
+            ),
+            node(
+                "move",
+                "Move the group",
+                "Search::move_group()",
+                (0.0, 6.0),
+                Step,
+                Some("move_group"),
+                "Every unsettled agent crosses the edge together. A forward move records the \
+                 arrival port; a move back is a backtrack.",
+            ),
+            node(
+                "done",
+                "Every live agent settled?",
+                "pending() == 0",
+                (0.0, 7.0),
+                Decision,
+                None,
+                "Checked before every round. Crashed agents no longer count.",
+            ),
+            node(
+                "completed",
+                "Dispersed",
+                "Termination::Completed",
+                (-1.8, 7.0),
+                Terminal,
+                None,
+                "The surviving agents stand alone on their nodes.",
+            ),
+            node(
+                "limit",
+                "Round limit reached?",
+                "rounds ≥ limit",
+                (0.0, 8.0),
+                Decision,
+                None,
+                "Checked before every round.",
+            ),
+            node(
+                "stopped",
+                "Stopped",
+                "RoundLimitReached",
+                (-1.8, 8.0),
+                Terminal,
+                None,
+                "Returns the state so far.",
+            ),
+        ],
+        edges: &[
+            e("start", "check", None, Auto),
+            e("check", "round", None, Auto),
+            aside("round", "crash", Some("crash round")),
+            e("round", "step", None, Auto),
+            e("step", "settle", Some("forward, new node"), Auto),
+            e("step", "restart", Some("back, state lost"), Auto),
+            e("step", "explore", Some("otherwise"), Auto),
+            e("settle", "explore", None, Elbow),
+            e("restart", "explore", None, Elbow),
+            e("explore", "move", None, Auto),
+            e("move", "done", None, Auto),
+            e("done", "completed", Some("yes"), Auto),
+            e("done", "limit", Some("no"), Auto),
+            e("limit", "stopped", Some("yes"), Auto),
+            e("limit", "round", Some("no: next round"), Outer(1)),
+        ],
+    },
+    // ------------------------------------------------------- Dynamic dispersion
+    Chart {
+        id: "dynamic",
+        title: "DynamicDisp",
+        short: "Dispersion on a 1-interval connected graph: one new node per round",
+        crate_name: "ccm-algorithms",
+        source: "crates/ccm-algorithms/src/dynamic_disp.rs",
+        intro: &[
+            "Dispersion on a 1-interval connected dynamic graph with global communication and \
+             1-neighbourhood knowledge, after Kshemkalyani, Molla and Sharma, *Efficient \
+             Dispersion of Mobile Robots on Dynamic Graphs* (ICDCS 2020). Mobility Matters lists \
+             it as solvable in `Θ(k)` rounds with `Θ(log k)` bits, and impossible with only local \
+             communication for `k ≥ 5`. The paper's pseudocode was not available: the model and \
+             the guarantee are the paper's, the move rule is this repository's own realisation of \
+             the progress argument.",
+            "Every round all agents compute the same plan. From the nodes holding two or more \
+             agents they search the round's present edges, through occupied nodes only, for the \
+             nearest empty node. Along that path each node sends one agent forward: every node \
+             stays occupied and the empty node fills, so the occupied set grows by exactly one \
+             each round and dispersion takes at most `k − 1` rounds.",
+        ],
+        notes: &[
+            "`preflight` refuses the models the paper proves impossible or does not cover: local \
+             or h-hop communication, anonymous nodes (no 1-neighbourhood knowledge), a periodic \
+             graph that need not be connected in any round, faults, and directed graphs.",
+        ],
+        lanes: Lanes::Rows(&[
+            ("Start", 0.0, 1.0),
+            ("Each round", 2.0, 5.0),
+            ("Stop?", 6.0, 7.0),
+        ]),
+        nodes: &[
+            node(
+                "start",
+                "Run the dispersion",
+                "simulate_observed()",
+                (0.0, 0.0),
+                Entry,
+                Some("simulate_observed"),
+                "Takes the graph, the start nodes, the model, the seed and the round limit.",
+            ),
+            node(
+                "check",
+                "Is it the paper's model?",
+                "preflight()",
+                (0.0, 1.0),
+                Step,
+                Some("preflight"),
+                "Refuses local communication, anonymous nodes, a periodic graph, faults and \
+                 directed graphs before any round runs.",
+            ),
+            node(
+                "done",
+                "Every node holds at most one agent?",
+                "occupied ≤ 1",
+                (0.0, 2.0),
+                Decision,
+                None,
+                "Checked before every round: a dispersed configuration stays as it is.",
+            ),
+            node(
+                "completed",
+                "Dispersed",
+                "Termination::Completed",
+                (-1.8, 2.0),
+                Terminal,
+                None,
+                "No agent moves again.",
+            ),
+            node(
+                "snapshot",
+                "This round's edges",
+                "EdgeDynamics::snapshot()",
+                (0.0, 3.0),
+                Step,
+                None,
+                "The adversary's choice for this round, always connected.",
+            ),
+            node(
+                "path",
+                "Nearest empty node",
+                "augmenting_path()",
+                (0.0, 4.0),
+                Step,
+                Some("augmenting_path"),
+                "A breadth-first search from the crowded nodes through occupied nodes, over \
+                 present edges, to the first empty node: the path every agent computes alike.",
+            ),
+            node(
+                "move",
+                "Each node on the path sends one agent",
+                "simulate_observed()",
+                (0.0, 5.0),
+                Step,
+                Some("simulate_observed"),
+                "The highest ID leaves the crowded start, a lone agent leaves each node after it. \
+                 All move together, so every node stays occupied and the empty one fills.",
+            ),
+            node(
+                "limit",
+                "Round limit reached?",
+                "rounds ≥ limit",
+                (0.0, 6.0),
+                Decision,
+                None,
+                "Checked before every round; `k − 1` rounds always suffice.",
+            ),
+            node(
+                "stopped",
+                "Stopped",
+                "RoundLimitReached",
+                (-1.8, 6.0),
+                Terminal,
+                None,
+                "Returns the state so far.",
+            ),
+        ],
+        edges: &[
+            e("start", "check", None, Auto),
+            e("check", "done", None, Auto),
+            e("done", "completed", Some("yes"), Auto),
+            e("done", "snapshot", Some("no"), Auto),
+            e("snapshot", "path", None, Auto),
+            e("path", "move", None, Auto),
+            e("move", "limit", None, Auto),
+            e("limit", "stopped", Some("yes"), Auto),
+            e("limit", "done", Some("no: next round"), Outer(1)),
+        ],
+    },
 ];

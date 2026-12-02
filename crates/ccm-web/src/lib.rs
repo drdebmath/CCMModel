@@ -964,6 +964,8 @@ fn algorithm_label(value: &str) -> &'static str {
         "leader_election" => "Leader election",
         "rendezvous" => "Rendezvous",
         "random_walk" => "Random walk dispersion",
+        "fault_tolerant" => "Crash-tolerant DFS dispersion",
+        "dynamic" => "Dynamic-graph dispersion",
         _ => "Drop and Freeze",
     }
 }
@@ -1021,7 +1023,10 @@ fn sync_rendezvous(document: &Document, rendezvous: bool) {
 /// Help by Scouts, P1Tree, RootedDisp and `RootedAsync` are defined for a
 /// rooted start only; any other placement makes the engine refuse or break the run.
 fn needs_rooted_start(algorithm: &str) -> bool {
-    matches!(algorithm, "help" | "p1tree" | "rooted" | "rooted_async")
+    matches!(
+        algorithm,
+        "help" | "p1tree" | "rooted" | "rooted_async" | "fault_tolerant"
+    )
 }
 
 /// Shows the Groups count only for the grouped placement, and the click hint
@@ -1156,10 +1161,18 @@ fn read_config(document: &Document) -> Config {
     }
 }
 
-/// The assumption axes the panel holds. Only `random_walk` honours them: for
-/// any other algorithm the classic model is read, whatever the panel holds.
+/// The algorithms written against the assumption axes, which run through the
+/// survey-model engine (`WalkSimulation`): the random walk and the two
+/// literature algorithms.
+fn uses_model(algorithm: &str) -> bool {
+    matches!(algorithm, "random_walk" | "fault_tolerant" | "dynamic")
+}
+
+/// The assumption axes the panel holds. Only the survey-model algorithms honour
+/// them: for any other algorithm the classic model is read, whatever the panel
+/// holds.
 fn read_model(document: &Document, algorithm: &str) -> ModelConfig {
-    if algorithm != "random_walk" {
+    if !uses_model(algorithm) {
         return ModelConfig::default();
     }
     let word = |key: &str, fallback: &str| {
@@ -3947,7 +3960,7 @@ fn post_run(
             &Uint32Array::from(config.labels.as_slice()),
         )?;
     }
-    if config.algorithm == "random_walk" {
+    if uses_model(&config.algorithm) {
         let model = &config.model;
         let code = |text: &str, words: &[&str]| words.iter().position(|w| *w == text).unwrap_or(0);
         let object = Object::new();
@@ -4266,6 +4279,26 @@ fn prepare(state: &Rc<RefCell<AppState>>, rooted: bool) -> Option<(Config, Graph
         );
         clear_view(state);
         return None;
+    }
+    if config.algorithm == "fault_tolerant" && !checked_setting("roundLimitChosen") {
+        // Crash-tolerant DFS walks each edge at most twice in each of at most
+        // f + 2 epochs.
+        let rounds = (config.model.fault_count as u64 + 2)
+            .saturating_mul(2 * edges as u64 + config.node_count as u64 + 4)
+            + 16;
+        let needed = rounds.min(1_000_000);
+        if config.round_limit < needed {
+            config.round_limit = needed;
+            set_value(&document, "roundLimit", &needed.to_string());
+        }
+    }
+    if config.algorithm == "dynamic" && !checked_setting("roundLimitChosen") {
+        // One node is occupied per round: at most k - 1 rounds.
+        let needed = (config.agent_count as u64 + 8).min(1_000_000);
+        if config.round_limit < needed {
+            config.round_limit = needed;
+            set_value(&document, "roundLimit", &needed.to_string());
+        }
     }
     if config.algorithm == "random_walk" && !checked_setting("roundLimitChosen") {
         // No limit was asked for, so pick one that fits: random walks need
@@ -5200,7 +5233,7 @@ fn status_names(algorithm: &str) -> [&'static str; 3] {
     match algorithm {
         "rooted" => ["settler (home)", "explorer", "helper"],
         "leader_election" => ["at home", "unsettled", "visiting"],
-        "random_walk" => ["settled", "walking", "waiting"],
+        "random_walk" | "fault_tolerant" | "dynamic" => ["settled", "walking", "waiting"],
         _ => ["settled", "unsettled", "waiting"],
     }
 }
@@ -5434,7 +5467,7 @@ fn inspect_json(app: &AppState) -> Option<String> {
                 serde_json::json!(["Agents here", list_text(&here, "none")]),
                 serde_json::json!(["Ports", ports_of(node)]),
             ];
-            if config.algorithm == "random_walk" {
+            if uses_model(&config.algorithm) {
                 view.insert(0, serde_json::json!(["Sees", look_sentence(model)]));
             }
             if let Some(text) = board_text(node) {
@@ -5527,7 +5560,7 @@ fn inspect_json(app: &AppState) -> Option<String> {
                     "anonymous: agents see only its ports".to_owned()
                 }
             ]));
-            if model.node_ids != "labelled" && config.algorithm == "random_walk" {
+            if model.node_ids != "labelled" && uses_model(&config.algorithm) {
                 identity.push(serde_json::json!([
                     "Observer index",
                     node.to_string(),

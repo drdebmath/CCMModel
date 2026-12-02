@@ -724,9 +724,62 @@ fn random_bounded_edges(nodes: usize, max_degree: usize, seed: u64) -> Vec<(Node
         .collect()
 }
 
+/// The edges of `graph` as `(from, to)` pairs, sorted by `(from, to)`: each
+/// undirected edge once with `from < to`, each directed arc as it is. Building
+/// a graph from them with `PortGraph::from_undirected_edges` (or
+/// `from_directed_edges`) gives back a canonical-port graph, which is how a
+/// caller outside this crate, such as the browser adapter, reproduces the
+/// graph of a native run.
+#[must_use]
+pub fn edge_list(graph: &PortGraph) -> Vec<(u32, u32)> {
+    let mut edges = Vec::with_capacity(graph.slot_count());
+    for node in 0..graph.node_count() {
+        let from = NodeId(node as u32);
+        for (_, edge) in graph.ports(from) {
+            if graph.is_directed() || from < edge.neighbor {
+                edges.push((from.0, edge.neighbor.0));
+            }
+        }
+    }
+    edges.sort_unstable();
+    edges
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edge_list_rebuilds_the_canonical_graph() {
+        let families = [
+            (GraphFamily::Path, 7),
+            (GraphFamily::Cycle, 8),
+            (GraphFamily::Star, 6),
+            (GraphFamily::Complete, 5),
+            (GraphFamily::Tree { branching: 2 }, 9),
+            (GraphFamily::Grid { columns: 3 }, 9),
+            (GraphFamily::RandomConnected { extra_edges: 4 }, 10),
+            (GraphFamily::RandomTree, 9),
+            (GraphFamily::Hypercube, 8),
+        ];
+        for (family, nodes) in families {
+            let spec = GraphSpec::new(family.clone(), nodes);
+            let graph = generate_graph(&spec, PortAssignment::Canonical, 42).unwrap();
+            let pairs: Vec<(NodeId, NodeId)> = edge_list(&graph)
+                .into_iter()
+                .map(|(a, b)| (NodeId(a), NodeId(b)))
+                .collect();
+            let rebuilt = PortGraph::from_undirected_edges(nodes, &pairs).unwrap();
+            assert_eq!(rebuilt, graph, "{family:?}");
+            let directed = generate_directed_graph(&spec, PortAssignment::Canonical, 42).unwrap();
+            let arcs: Vec<(NodeId, NodeId)> = edge_list(&directed)
+                .into_iter()
+                .map(|(a, b)| (NodeId(a), NodeId(b)))
+                .collect();
+            let rebuilt = PortGraph::from_directed_edges(nodes, &arcs).unwrap();
+            assert_eq!(rebuilt, directed, "directed {family:?}");
+        }
+    }
 
     #[test]
     fn structured_families_have_expected_sizes() {

@@ -501,6 +501,15 @@ export class WalkSimulation {
         wasm.walksimulation_set_dynamics(this.__wbg_ptr, code, arg);
     }
     /**
+     * `0` random walk (the default), `1` `FaultTolerantDisp`, `2`
+     * `DynamicDisp`. The model axes set before `run` are the model the chosen
+     * algorithm checks its preconditions against.
+     * @param {number} code
+     */
+    set_algorithm(code) {
+        wasm.walksimulation_set_algorithm(this.__wbg_ptr, code);
+    }
+    /**
      * A whiteboard of `bits` bits on every node; `0` for none.
      * @param {number} bits
      */

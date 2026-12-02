@@ -173,6 +173,25 @@ pub fn results_to_json(results: &[RunResult]) -> String {
             output.push_str(&label.to_string());
         }
         output.push(']');
+        output.push_str(",\"final_positions\":");
+        match &result.final_positions {
+            Some(positions) => {
+                output.push('[');
+                for (i, node) in positions.iter().enumerate() {
+                    if i != 0 {
+                        output.push(',');
+                    }
+                    output.push_str(&node.0.to_string());
+                }
+                output.push(']');
+            }
+            None => output.push_str("null"),
+        }
+        output.push_str(",\"settled_agents\":");
+        match result.settled_agents {
+            Some(count) => output.push_str(&count.to_string()),
+            None => output.push_str("null"),
+        }
         output.push_str(",\"memory_bits_per_agent\":");
         match result.memory_bits_per_agent {
             Some(bits) => output.push_str(&bits.to_string()),
@@ -289,7 +308,21 @@ mod tests {
             assumptions: ccm_core::ModelAssumptions::default(),
             fault_report: ccm_core::FaultReport::default(),
             peak_whiteboard_bits: None,
+            final_positions: None,
+            settled_agents: None,
         }
+    }
+
+    #[test]
+    fn json_carries_the_final_state_when_a_run_reports_it() {
+        let mut row = result(Algorithm::RootedDisp);
+        assert!(results_to_json(&[row.clone()])
+            .contains("\"final_positions\":null,\"settled_agents\":null"));
+        row.final_positions = Some(vec![NodeId(2), NodeId(0), NodeId(1)]);
+        row.settled_agents = Some(3);
+        assert!(
+            results_to_json(&[row]).contains("\"final_positions\":[2,0,1],\"settled_agents\":3")
+        );
     }
 
     #[test]
@@ -347,6 +380,8 @@ mod tests {
             (Algorithm::LeaderElection, "paper"),
             (Algorithm::Rendezvous, "paper"),
             (Algorithm::RandomWalkDisp, "reference"),
+            (Algorithm::FaultTolerantDisp, "paper"),
+            (Algorithm::DynamicDisp, "paper"),
         ] {
             assert_eq!(
                 cell(&result(algorithm), "algorithm_kind"),

@@ -13,6 +13,8 @@
 
 pub mod common;
 pub mod drop_and_freeze;
+pub mod dynamic_disp;
+pub mod fault_tolerant_disp;
 pub mod general_disp;
 pub mod help_by_scouts;
 pub mod leader_election;

@@ -118,3 +118,20 @@ jobs:
             echo "::error::wasm/web is out of date. Run ./scripts/build-wasm.sh and commit the result."
             exit 1
           fi
+
+  wasm-parity:
+    # The native `ccm` binary and the committed WASM package are two builds of
+    # the same algorithms. Run both on a fixed matrix of cases and require the
+    # same outcome, rounds, settlements and final node occupancies.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Native and WASM agree
+        run: node scripts/check-wasm-parity.mjs

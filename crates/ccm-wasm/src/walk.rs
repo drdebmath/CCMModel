@@ -37,6 +37,10 @@ pub struct WalkSimulation {
     /// Whether the run keeps its frames. A sweep needs only the end state, so
     /// it turns replay off and gets the final frame alone.
     replay: bool,
+    /// Which algorithm runs: `0` the random walk, `1` crash-tolerant DFS
+    /// dispersion, `2` dynamic-graph dispersion. All three report the same
+    /// frames, so the page replays them the same way.
+    algorithm: u8,
 }
 
 #[wasm_bindgen]
@@ -135,6 +139,13 @@ impl WalkSimulation {
         self.replay = on;
     }
 
+    /// `0` random walk (the default), `1` `FaultTolerantDisp`, `2`
+    /// `DynamicDisp`. The model axes set before `run` are the model the chosen
+    /// algorithm checks its preconditions against.
+    pub fn set_algorithm(&mut self, code: u8) {
+        self.algorithm = code;
+    }
+
     /// Whether more agents than nodes are allowed (axis `count: any`).
     pub fn set_allow_crowded(&mut self, allow: bool) {
         self.model.allow_crowded = allow;
@@ -194,6 +205,7 @@ impl WalkSimulation {
             seed,
             round_limit,
             replay: true,
+            algorithm: 0,
         })
     }
 
@@ -217,28 +229,45 @@ impl WalkSimulation {
         let mut previous: Option<Vec<u32>> = None;
         let mut tail = Tail::default();
         let mut dropped = false;
-        let (result, _) = simulate_observed(
-            &self.graph,
-            &self.starts,
-            &self.model,
-            self.seed,
-            self.round_limit,
-            NoMetrics,
-            &mut |view: &RoundView<'_>| {
-                let now: Vec<u32> = view.positions.iter().map(|n| n.0).collect();
-                if let Some(before) = &previous {
-                    out.moves += before.iter().zip(&now).filter(|(a, b)| a != b).count() as u64;
-                }
-                previous = Some(now);
-                if (out.frames as usize) < cap - 1 {
-                    out.push(self, view);
-                } else {
-                    dropped |= tail.round.is_some();
-                    tail.keep(view);
-                }
-            },
-        )
-        .map_err(|error| error.to_string())?;
+        let mut observe = |view: &RoundView<'_>| {
+            let now: Vec<u32> = view.positions.iter().map(|n| n.0).collect();
+            if let Some(before) = &previous {
+                out.moves += before.iter().zip(&now).filter(|(a, b)| a != b).count() as u64;
+            }
+            previous = Some(now);
+            if (out.frames as usize) < cap - 1 {
+                out.push(self, view);
+            } else {
+                dropped |= tail.round.is_some();
+                tail.keep(view);
+            }
+        };
+        let (graph, starts, model) = (&self.graph, &self.starts, &self.model);
+        let (seed, limit) = (self.seed, self.round_limit);
+        let (result, _) = match self.algorithm {
+            1 => ccm_algorithms::fault_tolerant_disp::simulate_observed(
+                graph,
+                starts,
+                model,
+                seed,
+                limit,
+                NoMetrics,
+                &mut observe,
+            )
+            .map_err(|error| error.to_string())?,
+            2 => ccm_algorithms::dynamic_disp::simulate_observed(
+                graph,
+                starts,
+                model,
+                seed,
+                limit,
+                NoMetrics,
+                &mut observe,
+            )
+            .map_err(|error| error.to_string())?,
+            _ => simulate_observed(graph, starts, model, seed, limit, NoMetrics, &mut observe)
+                .map_err(|error| error.to_string())?,
+        };
         if let Some(view) = tail.view() {
             out.push(self, &view);
         }

@@ -343,6 +343,18 @@ const crashOn = await pixels("--f-crash");
 check("a crashed agent is crossed out (token --f-crash)", crashOn > crashOff + 10, `${crashOff} → ${crashOn} pixels`);
 check("the legend crosses its dot the same way", await js("!document.getElementById('legend_crash').hidden && !!document.querySelector('#legend_crash .dot-crash')"));
 await shot("8-crash");
+
+/* ================================== the two literature algorithms (Pattanayak et al. 2021, Kshemkalyani et al. 2020) */
+await endOf("?algorithm=fault_tolerant&family=grid&nodes=16&gridColumns=4&agents=10&placement=rooted&faults=crash&faultCount=3");
+const tolerant = await stats();
+check("crash-tolerant DFS dispersion: three agents crash and the seven survivors settle", tolerant.algorithm === "fault_tolerant" && tolerant.crashed === 3 && tolerant.settled === 7, JSON.stringify(tolerant));
+check("it locks the model it is written for (static, face to face) and offers no Byzantine fault", (await js("ccm.settings.values.dynamics")) === "static" && (await js("ccm.settings.values.comm")) === "local" && !(await js("[...document.querySelectorAll('#settings_body select option')].some((o) => o.value === 'weak-byzantine')")));
+await shot("9-fault-tolerant");
+await endOf("?algorithm=dynamic&family=cycle&nodes=12&agents=12&placement=rooted&dynamics=1-interval");
+const dynamicRun = await stats();
+check("dynamic-graph dispersion on a rewired ring: all 12 settle in k - 1 = 11 rounds", dynamicRun.algorithm === "dynamic" && dynamicRun.settled === 12 && dynamicRun.rounds === 11, JSON.stringify(dynamicRun));
+check("it locks global communication and labelled nodes (1-neighbourhood knowledge)", (await js("ccm.settings.values.comm")) === "global" && (await js("ccm.settings.values.nodeIds")) === "labelled");
+await shot("10-dynamic");
 await go("?algorithm=random_walk&family=cycle&nodes=10&agents=4&direction=undirected");
 await js("ccm.seek(4)");
 await sleep(150);

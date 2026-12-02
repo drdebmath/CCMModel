@@ -12,7 +12,7 @@ import { renderIcons, icon } from "./kit/icons.js";
 import { buildSettings } from "./kit/settings-kit.js";
 import { createInspector, createShortcuts, createTheme, createTip, createToast, measurePanels, toggleClean as setClean } from "./kit/shell.js";
 import { buildEmbedDialog, copyText, hostMessages, linkQuery, pageAddress, readLink, setUpEmbed, whenFirstSeen } from "./kit/link-kit.js";
-import { ALGORITHMS, ALGORITHM_KEYS, ALGORITHM_NAMES, ALIASES, ROOTED_ONLY, SCHEMA, SETTINGS } from "./settings.js";
+import { ALGORITHMS, ALGORITHM_KEYS, ALGORITHM_NAMES, ALIASES, MODEL_ALGORITHMS, ROOTED_ONLY, SCHEMA, SETTINGS } from "./settings.js";
 
 const $ = (id) => document.getElementById(id);
 const escapeHtml = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -93,6 +93,25 @@ function locksFor(a, values) {
   const locks = {};
   const name = ALGORITHM_NAMES[a];
   if (ROOTED_ONLY.includes(a)) locks.placement = { value: "rooted", reason: `${name} starts every agent at node 0.` };
+  if (a === "fault_tolerant") {
+    // Pattanayak et al. 2021: a static, undirected graph, face-to-face talk, unique IDs, crash faults.
+    const why = "Crash-tolerant DFS dispersion is written for this model.";
+    locks.dynamics = { value: "static", reason: why };
+    locks.direction = { value: "undirected", reason: why };
+    locks.comm = { value: "local", reason: why };
+    locks.agentIds = { value: "unique", reason: why };
+    locks.crowded = { value: false, reason: "It disperses at most one agent per node." };
+  }
+  if (a === "dynamic") {
+    // Kshemkalyani et al. 2020: global communication and 1-neighbourhood knowledge (labelled nodes), no faults.
+    const why = "Dynamic-graph dispersion is written for this model.";
+    locks.comm = { value: "global", reason: "Impossible with only local communication for k \u2265 5." };
+    locks.nodeIds = { value: "labelled", reason: "It needs 1-neighbourhood knowledge: impossible without it for k \u2265 3." };
+    locks.direction = { value: "undirected", reason: why };
+    locks.agentIds = { value: "unique", reason: why };
+    locks.faults = { value: "none", reason: why };
+    locks.crowded = { value: false, reason: "It disperses at most one agent per node." };
+  }
   if (a === "leader_election") locks.agents = { value: values.nodes, reason: "Leader election puts one agent on every node." };
   if (a === "rendezvous") {
     locks.agents = { value: 2, reason: "Rendezvous runs two agents." };
@@ -220,7 +239,7 @@ function showState(json) {
   $("count_unsettled").textContent = run.counts.unsettled;
   $("count_crashed").textContent = run.counts.crashed;
   $("count_byzantine").textContent = run.counts.byzantine;
-  const walk = algorithm === "random_walk";
+  const walk = MODEL_ALGORITHMS.includes(algorithm);
   const faults = walk && settings.values.faults;
   $("legend_crash").hidden = !(run.counts.crashed > 0 || faults === "crash");
   $("legend_byzantine").hidden = !(run.counts.byzantine > 0 || (faults && faults.includes("byzantine")));
@@ -412,6 +431,12 @@ const WALK_EXAMPLES = [
   ["Anonymous agents", "Agents carry no identifiers; nodes show only ports", "random_walk",
     { family: "tree", nodes: 15, agents: 6, placement: "rooted", agentIds: "anonymous", nodeIds: "anonymous" }],
 ];
+WALK_EXAMPLES.push(
+  ["Crash-tolerant DFS", "Pattanayak et al. 2021: three agents crash, the search restarts and the survivors disperse", "fault_tolerant",
+    { family: "grid", nodes: 16, gridColumns: 4, agents: 10, placement: "rooted", faults: "crash", faultCount: 3 }],
+  ["Dynamic graph, global view", "Kshemkalyani et al. 2020: an adversary rewires a ring every round, one node fills per round", "dynamic",
+    { family: "cycle", nodes: 12, agents: 12, placement: "rooted", dynamics: "1-interval", comm: "global", nodeIds: "labelled" }],
+);
 const COMMANDS = [
   ["Compare algorithms on these inputs", "RootedDisp, RootedAsync, Drop and Freeze, Help by Scouts, P1Tree and GeneralDisp", "compare"],
   ["Star preset", "The 9-node star of the RootedDisp worked example, compared", "compare-preset"],
