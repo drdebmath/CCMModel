@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="web/kit/chrome.css">
   <link rel="stylesheet" href="web/ccm.css">
   <!-- preload:start (written by scripts/preload.mjs; do not edit) -->
-  <script>globalThis.wasmBuild = fetch("wasm/web/manifest.json", { cache: "no-store" }).then((r) => (r.ok ? r.json() : {})).then((j) => j["buildId"] || null, () => null);</script>
+  <script>globalThis.wasmBuild = fetch("wasm/web/manifest.json", { cache: "no-store" }).then((r) => (r.ok ? r.json() : {})).then((j) => j?.["buildId"] || null).catch(() => null);</script>
   <link rel="modulepreload" href="web/kit/icons.js">
   <link rel="modulepreload" href="web/kit/settings-kit.js">
   <link rel="modulepreload" href="web/kit/shell.js">

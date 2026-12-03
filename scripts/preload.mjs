@@ -59,7 +59,7 @@ function block() {
   const lines = [];
   if (id) {
     const file = relative(dirname(join(ROOT, CONFIG.page)), join(ROOT, CONFIG.build.file)).split("\\").join("/");
-    lines.push(`<script>globalThis.wasmBuild = fetch(${JSON.stringify(file)}, { cache: "no-store" }).then((r) => (r.ok ? r.json() : {})).then((j) => j[${JSON.stringify(CONFIG.build.key)}] || null, () => null);</script>`);
+    lines.push(`<script>globalThis.wasmBuild = fetch(${JSON.stringify(file)}, { cache: "no-store" }).then((r) => (r.ok ? r.json() : {})).then((j) => j?.[${JSON.stringify(CONFIG.build.key)}] || null).catch(() => null);</script>`);
   }
   const core = new Set((CONFIG.core ?? []).map((c) => resolve(ROOT, c.glue)));
   for (const { dep, query } of graph(CONFIG.entry)) if (!core.has(dep)) lines.push(`<link rel="modulepreload" href="${rel(dep)}${query}">`);
