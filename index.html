@@ -18,6 +18,7 @@
   <link rel="stylesheet" href="web/ccm.css">
   <!-- preload:start (written by scripts/preload.mjs; do not edit) -->
   <meta name="wasm-build" content="3fa6c038b8818134">
+  <script>globalThis.wasmBuild = fetch("wasm/web/manifest.json", { cache: "no-store" }).then((r) => (r.ok ? r.json() : {})).then((j) => j["buildId"] || null, () => null);</script>
   <link rel="modulepreload" href="web/kit/icons.js">
   <link rel="modulepreload" href="web/kit/settings-kit.js">
   <link rel="modulepreload" href="web/kit/shell.js">
@@ -177,9 +178,10 @@
     const engine = document.getElementById('engineState');
     const message = document.getElementById('message');
     try {
-      // The head carries the build id (scripts/preload.mjs) and already preloads the package under it;
-      // the manifest is the fallback for a page without the tag.
-      let buildId = document.querySelector('meta[name="wasm-build"]')?.content;
+      // The head (scripts/preload.mjs) asked for the current build id at once and preloads the package
+      // under the id it was written for; the answer wins, so a stale cached page cannot pair new glue
+      // with an old cached core. Without the block, fetch the manifest here.
+      let buildId = (await globalThis.wasmBuild) ?? document.querySelector('meta[name="wasm-build"]')?.content;
       if (!buildId) {
         const response = await fetch('./wasm/web/manifest.json', { cache: 'no-store' });
         if (!response.ok) throw new Error(`manifest returned ${response.status}`);

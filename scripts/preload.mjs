@@ -7,11 +7,15 @@
 //   node scripts/preload.mjs --check  exit 1 if the block is out of date (CI)
 //
 // The block holds:
-//   <meta name="wasm-build">  the build id, so the loader can skip the uncached build-id request;
+//   a script                 that asks for the current build id at once (globalThis.wasmBuild, a
+//                            promise), in parallel with the preloads. The loader uses that answer, so
+//                            a stale cached page never pairs new glue with an old cached core; when
+//                            it matches the id below (it nearly always does) the preloads are used;
+//   <meta name="wasm-build">  the build id this page was written for (fallback if the request fails);
 //   modulepreload links      for every module the entry imports statically, at any depth;
 //   versioned modules        bootstrap modules the loader imports with ?v=<id>;
 //   the Rust core            its JS glue (modulepreload) and .wasm (fetch preload), with ?v=<id>.
-// The loader still falls back to the build-id file when the meta tag is missing.
+// Without the block the loader fetches the build-id file itself, as before.
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,10 +39,11 @@ function graph(entry) {
     // `import x from "./y.js"`, `import "./y.js"`, `export ... from "./y.js"`; not dynamic import().
     const re = /^\s*(?:import|export)\b[^"'();]*?(?:\bfrom\s*)?["'](\.{1,2}\/[^"']+)["']/gm;
     for (const [, spec] of src.matchAll(re)) {
-      const dep = resolve(dirname(file), spec.split("?")[0]);
-      if (seen.has(dep) || !existsSync(dep)) continue;
-      seen.add(dep);
-      out.push(dep);
+      const [path, query] = spec.split(/(?=\?)/);
+      const dep = resolve(dirname(file), path);
+      if (seen.has(dep + (query ?? "")) || !existsSync(dep)) continue;
+      seen.add(dep + (query ?? ""));
+      out.push({ dep, query: query ?? "" });
       visit(dep);
     }
   };
@@ -51,9 +56,13 @@ function block() {
   if (CONFIG.build && !id) throw new Error(`${CONFIG.build.file} has no "${CONFIG.build.key}"`);
   const v = id ? `?v=${id}` : "";
   const lines = [];
-  if (id) lines.push(`<meta name="wasm-build" content="${id}">`);
+  if (id) {
+    const file = relative(dirname(join(ROOT, CONFIG.page)), join(ROOT, CONFIG.build.file)).split("\\").join("/");
+    lines.push(`<meta name="wasm-build" content="${id}">`);
+    lines.push(`<script>globalThis.wasmBuild = fetch(${JSON.stringify(file)}, { cache: "no-store" }).then((r) => (r.ok ? r.json() : {})).then((j) => j[${JSON.stringify(CONFIG.build.key)}] || null, () => null);</script>`);
+  }
   const core = new Set((CONFIG.core ?? []).map((c) => resolve(ROOT, c.glue)));
-  for (const dep of graph(CONFIG.entry)) if (!core.has(dep)) lines.push(`<link rel="modulepreload" href="${rel(dep)}">`);
+  for (const { dep, query } of graph(CONFIG.entry)) if (!core.has(dep)) lines.push(`<link rel="modulepreload" href="${rel(dep)}${query}">`);
   for (const m of CONFIG.versioned ?? []) lines.push(`<link rel="modulepreload" href="${m}${v}">`);
   for (const c of CONFIG.core ?? []) {
     lines.push(`<link rel="modulepreload" href="${c.glue}${v}">`);
