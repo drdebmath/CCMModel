@@ -16,6 +16,17 @@
   <link rel="stylesheet" href="web/kit/tokens.css">
   <link rel="stylesheet" href="web/kit/chrome.css">
   <link rel="stylesheet" href="web/ccm.css">
+  <!-- preload:start (written by scripts/preload.mjs; do not edit) -->
+  <meta name="wasm-build" content="3fa6c038b8818134">
+  <link rel="modulepreload" href="web/kit/icons.js">
+  <link rel="modulepreload" href="web/kit/settings-kit.js">
+  <link rel="modulepreload" href="web/kit/shell.js">
+  <link rel="modulepreload" href="web/kit/link-kit.js">
+  <link rel="modulepreload" href="web/settings.js">
+  <link rel="modulepreload" href="main.js?v=3fa6c038b8818134">
+  <link rel="modulepreload" href="wasm/web/ccm_web.js?v=3fa6c038b8818134">
+  <link rel="preload" href="wasm/web/ccm_web_bg.wasm?v=3fa6c038b8818134" as="fetch" crossorigin>
+  <!-- preload:end -->
 </head>
 <body>
   <div id="stage"><canvas id="canvas" aria-label="Network view: nodes, edges and agents" tabindex="0"></canvas></div>
@@ -166,9 +177,14 @@
     const engine = document.getElementById('engineState');
     const message = document.getElementById('message');
     try {
-      const response = await fetch('./wasm/web/manifest.json', { cache: 'no-store' });
-      if (!response.ok) throw new Error(`manifest returned ${response.status}`);
-      const { buildId } = await response.json();
+      // The head carries the build id (scripts/preload.mjs) and already preloads the package under it;
+      // the manifest is the fallback for a page without the tag.
+      let buildId = document.querySelector('meta[name="wasm-build"]')?.content;
+      if (!buildId) {
+        const response = await fetch('./wasm/web/manifest.json', { cache: 'no-store' });
+        if (!response.ok) throw new Error(`manifest returned ${response.status}`);
+        ({ buildId } = await response.json());
+      }
       if (!buildId) throw new Error('manifest has no build id');
       await import(`./main.js?v=${encodeURIComponent(buildId)}`);
     } catch (error) {

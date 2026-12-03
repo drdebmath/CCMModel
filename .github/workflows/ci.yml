@@ -119,6 +119,9 @@ jobs:
             exit 1
           fi
 
+      - name: Fail if the preload block in index.html is stale
+        run: node scripts/preload.mjs --check
+
   wasm-parity:
     # The native `ccm` binary and the committed WASM package are two builds of
     # the same algorithms. Run both on a fixed matrix of cases and require the
