@@ -8,14 +8,14 @@
 //
 // The block holds:
 //   a script                 that asks for the current build id at once (globalThis.wasmBuild, a
-//                            promise), in parallel with the preloads. The loader uses that answer, so
-//                            a stale cached page never pairs new glue with an old cached core; when
-//                            it matches the id below (it nearly always does) the preloads are used;
-//   <meta name="wasm-build">  the build id this page was written for (fallback if the request fails);
+//                            promise of the id or null), in parallel with the preloads. The loader
+//                            uses only that answer, never the id written here, so a stale cached page
+//                            cannot pair new glue with an old cached core; when it matches the id the
+//                            block was written for (it nearly always does) the preloads are used;
 //   modulepreload links      for every module the entry imports statically, at any depth;
 //   versioned modules        bootstrap modules the loader imports with ?v=<id>;
 //   the Rust core            its JS glue (modulepreload) and .wasm (fetch preload), with ?v=<id>.
-// Without the block the loader fetches the build-id file itself, as before.
+// Without the block, or when that request fails, the loader fetches the build-id file itself, as before.
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,7 +39,8 @@ function graph(entry) {
     // `import x from "./y.js"`, `import "./y.js"`, `export ... from "./y.js"`; not dynamic import().
     const re = /^\s*(?:import|export)\b[^"'();]*?(?:\bfrom\s*)?["'](\.{1,2}\/[^"']+)["']/gm;
     for (const [, spec] of src.matchAll(re)) {
-      const [path, query] = spec.split(/(?=\?)/);
+      const cut = spec.indexOf("?");
+      const [path, query] = cut < 0 ? [spec, ""] : [spec.slice(0, cut), spec.slice(cut)];
       const dep = resolve(dirname(file), path);
       if (seen.has(dep + (query ?? "")) || !existsSync(dep)) continue;
       seen.add(dep + (query ?? ""));
@@ -58,7 +59,6 @@ function block() {
   const lines = [];
   if (id) {
     const file = relative(dirname(join(ROOT, CONFIG.page)), join(ROOT, CONFIG.build.file)).split("\\").join("/");
-    lines.push(`<meta name="wasm-build" content="${id}">`);
     lines.push(`<script>globalThis.wasmBuild = fetch(${JSON.stringify(file)}, { cache: "no-store" }).then((r) => (r.ok ? r.json() : {})).then((j) => j[${JSON.stringify(CONFIG.build.key)}] || null, () => null);</script>`);
   }
   const core = new Set((CONFIG.core ?? []).map((c) => resolve(ROOT, c.glue)));
