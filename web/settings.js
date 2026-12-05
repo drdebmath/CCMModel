@@ -23,6 +23,8 @@ export const ALGORITHMS = [
   ["Other tasks", [
     ["leader_election", "Leader election"],
     ["rendezvous", "Rendezvous (2 agents)"],
+    ["bfs_tree", "BFS tree"],
+    ["leader_election_bfs", "Leader election + BFS tree"],
   ]],
   ["Survey model", [
     ["random_walk", "Random walk dispersion"],
@@ -35,6 +37,9 @@ export const ALGORITHM_NAMES = Object.fromEntries(ALGORITHMS.flatMap(([, list]) 
 
 /** Algorithms that start every agent at node 0. */
 export const ROOTED_ONLY = ["help", "p1tree", "rooted", "rooted_async", "fault_tolerant"];
+
+/** The BFS tree, from a known root (ID 1) or after leader election: one agent on every node. */
+export const TREE_TASKS = ["bfs_tree", "leader_election_bfs"];
 
 /** The algorithms written against the survey's assumption axes: they run through one engine and show the model panels. */
 export const MODEL_ALGORITHMS = ["random_walk", "fault_tolerant", "dynamic"];
@@ -85,12 +90,13 @@ export const SCHEMA = {
       hint: "Nodes on the left of the complete bipartite graph. 0 splits the nodes as evenly as possible, as ccm --graph bipartite; a number is ccm --graph bipartite:LEFT.",
       showIf: (v) => v.family === "bipartite" },
     { key: "placement", group: "topology", label: "Initial placement", kind: "select", value: "rooted",
-      options: (v) => (v.algorithm === "leader_election" ? PLACEMENTS.filter(([k]) => k === "rooted" || k === "dispersed") : PLACEMENTS),
+      options: (v) => (v.algorithm === "leader_election" ? PLACEMENTS.filter(([k]) => k === "rooted" || k === "dispersed")
+        : TREE_TASKS.includes(v.algorithm) ? PLACEMENTS.filter(([k]) => k === "dispersed") : PLACEMENTS),
       enabledBy: () => true, // so that lifting an algorithm's lock (`freeze`) enables the control again
       hint: "Where the agents start. Most algorithms of the papers start every agent at node 0." },
     { key: "agents", group: "topology", label: "Agents", kind: "log", min: 1, max: 10000, step: 1, value: 5,
       enabledBy: () => true,
-      hint: "How many agents. Leader election puts one on every node and rendezvous runs two." },
+      hint: "How many agents. Leader election and the BFS tree put one on every node, and rendezvous runs two." },
     { key: "groups", group: "topology", parent: "placement", label: "Groups", kind: "range", min: 1, max: 64, step: 1, value: 3,
       hint: "Agents are dealt round-robin onto this many seeded nodes.", showIf: (v) => v.placement === "groups" },
     { key: "startNodes", group: "topology", parent: "placement", label: "Start nodes", kind: "range", min: 1, max: 64, step: 1, value: 3,

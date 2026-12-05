@@ -382,6 +382,8 @@ mod tests {
             (Algorithm::RandomWalkDisp, "reference"),
             (Algorithm::FaultTolerantDisp, "paper"),
             (Algorithm::DynamicDisp, "paper"),
+            (Algorithm::BfsTree, "paper"),
+            (Algorithm::LeaderElectionBfs, "paper"),
         ] {
             assert_eq!(
                 cell(&result(algorithm), "algorithm_kind"),

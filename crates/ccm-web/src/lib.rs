@@ -4,6 +4,7 @@
 //! input generation, trace decoding, playback, JSON interchange, and Canvas
 //! rendering.  Simulation transitions are provided only by `ccm-wasm`.
 
+mod bfs_view;
 mod dashboard;
 mod docs;
 mod general;
@@ -215,6 +216,16 @@ pub struct Frame {
     /// first arc is present, bit 1 its reverse arc. Empty means all present.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub present: Vec<u8>,
+    /// BFS tree: each agent's depth, `-1` before it has one. Empty until the
+    /// first adoption, which means only the root, agent 0, has a depth.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depths: Vec<i32>,
+    /// BFS tree: the node each agent's parent stands on, `-1` for none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parents: Vec<i32>,
+    /// BFS tree: the `(parent, child)` adoptions of this frame's round.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adoptions: Vec<(u32, u32)>,
 }
 
 /// One probe the head concluded: the port, the rule that decided it, and the
@@ -966,6 +977,8 @@ fn algorithm_label(value: &str) -> &'static str {
         "random_walk" => "Random walk dispersion",
         "fault_tolerant" => "Crash-tolerant DFS dispersion",
         "dynamic" => "Dynamic-graph dispersion",
+        "bfs_tree" => "BFS tree",
+        "leader_election_bfs" => "Leader election + BFS tree",
         _ => "Drop and Freeze",
     }
 }
@@ -995,6 +1008,7 @@ pub(crate) fn sync_schedule_menu(document: &Document) {
         document,
         needs_rooted_start(&algorithm),
         algorithm == "leader_election",
+        bfs_view::is_bfs(&algorithm),
     );
     sync_rendezvous(document, algorithm == "rendezvous");
 }
@@ -1053,7 +1067,7 @@ fn sync_groups_input(document: &Document) {
 /// Locks the simulator's placement to node 0 while a rooted-only algorithm
 /// is chosen, and to one agent per node or node 0 for leader election, and
 /// says why. The dashboard has no placement menu.
-fn sync_placement(document: &Document, rooted_only: bool, election: bool) {
+fn sync_placement(document: &Document, rooted_only: bool, election: bool, tree: bool) {
     let Some(placement) = document
         .get_element_by_id("placement")
         .and_then(|e| e.dyn_into::<HtmlSelectElement>().ok())
@@ -1062,11 +1076,20 @@ fn sync_placement(document: &Document, rooted_only: bool, election: bool) {
     };
     if rooted_only {
         placement.set_value("rooted");
-    } else if election && !matches!(placement.value().as_str(), "rooted" | "dispersed") {
+    } else if (election && !matches!(placement.value().as_str(), "rooted" | "dispersed"))
+        || (tree && placement.value() != "dispersed")
+    {
         placement.set_value("dispersed");
     }
+    if let Ok(Some(option)) = placement.query_selector("option[value=rooted]") {
+        let _ = if tree {
+            option.set_attribute("disabled", "")
+        } else {
+            option.remove_attribute("disabled")
+        };
+    }
     for value in ["groups", "uniform", "click", "dispersed"] {
-        let disabled = rooted_only || (election && value != "dispersed");
+        let disabled = rooted_only || ((election || tree) && value != "dispersed");
         if let Ok(Some(option)) = placement.query_selector(&format!("option[value={value}]")) {
             let _ = if disabled {
                 option.set_attribute("disabled", "")
@@ -1081,6 +1104,9 @@ fn sync_placement(document: &Document, rooted_only: bool, election: bool) {
     }
     if let Some(note) = document.get_element_by_id("electionNote") {
         let _ = note.class_list().toggle_with_force("hidden", !election);
+    }
+    if let Some(note) = document.get_element_by_id("bfsNote") {
+        let _ = note.class_list().toggle_with_force("hidden", !tree);
     }
     sync_agent_count(document);
 }
@@ -1101,13 +1127,15 @@ fn sync_agent_count(document: &Document) {
     };
     let algorithm = select_value(document, "algorithm");
     match algorithm.as_str() {
-        "leader_election" => agents.set_value(&nodes.value()),
+        "leader_election" | "bfs_tree" | "leader_election_bfs" => {
+            agents.set_value(&nodes.value());
+        }
         "rendezvous" => agents.set_value("2"),
         _ => {}
     }
     agents.set_disabled(matches!(
         algorithm.as_str(),
-        "leader_election" | "rendezvous"
+        "leader_election" | "rendezvous" | "bfs_tree" | "leader_election_bfs"
     ));
 }
 
@@ -1226,10 +1254,30 @@ fn final_frame(result: &ResultData) -> Frame {
         positions: result.positions.clone(),
         statuses: result.statuses.clone(),
         homes: result.homes.clone(),
-        // Leader election ends with every agent's minimum its leader.
-        minimums: result.outputs.clone(),
-        leaders: result.outputs.clone(),
-        ..Frame::default()
+        ..final_outputs(result)
+    }
+}
+
+/// What the outputs add to the final frame. Leader election ends with every
+/// agent's minimum its leader. The BFS tree gives three entries per agent;
+/// its depths are taken here and its parents, which need the graph, in
+/// `accept_result`.
+fn final_outputs(result: &ResultData) -> Frame {
+    if bfs_view::has_tree_outputs(&result.outputs, result.positions.len()) {
+        Frame {
+            depths: result
+                .outputs
+                .chunks_exact(3)
+                .map(|entry| entry[0])
+                .collect(),
+            ..Frame::default()
+        }
+    } else {
+        Frame {
+            minimums: result.outputs.clone(),
+            leaders: result.outputs.clone(),
+            ..Frame::default()
+        }
     }
 }
 
@@ -1639,6 +1687,8 @@ fn read_trace(bytes: &[u8], starts: &[u32], result: &ResultData) -> (Vec<Frame>,
     let mut pending_probes: Vec<ProbeNote> = Vec::new();
     // Leader election's message exchanges, likewise.
     let mut pending_meetings: Vec<(u32, u32)> = Vec::new();
+    // The BFS tree's adoptions, likewise.
+    let mut pending_adoptions: Vec<(u32, u32)> = Vec::new();
     for _ in 0..count {
         let record_type = match reader.u8() {
             Some(v) => v,
@@ -1708,6 +1758,19 @@ fn read_trace(bytes: &[u8], starts: &[u32], result: &ResultData) -> (Vec<Frame>,
                     let (Some(agent), Some(output_kind)) = (reader.u32(), reader.u8()) else {
                         break;
                     };
+                    if output_kind == 1 {
+                        // The BFS tree: depth, parent port or none, children.
+                        let (Some(depth), Some(_parent), Some(_children)) =
+                            (reader.u32(), reader.optional(2), reader.u16())
+                        else {
+                            break;
+                        };
+                        if current.depths.is_empty() {
+                            current.depths = vec![-1; current.positions.len()];
+                        }
+                        set_agent_value(&mut current.depths, agent, depth);
+                        continue;
+                    }
                     if output_kind != 0 {
                         understood = false;
                         break;
@@ -1740,9 +1803,37 @@ fn read_trace(bytes: &[u8], starts: &[u32], result: &ResultData) -> (Vec<Frame>,
                     set_agent_value(&mut current.minimums, agent, min);
                     continue;
                 }
+                if event == 5 && current.phase == Some(PHASE_VISIT_BACK) {
+                    let (Some(parent), Some(child), Some(parent_node), Some(_child_node)) =
+                        (reader.u32(), reader.u32(), reader.u32(), reader.u32())
+                    else {
+                        break;
+                    };
+                    let (Some(_), Some(_)) = (reader.optional(2), reader.optional(2)) else {
+                        break;
+                    };
+                    let agents = current.positions.len();
+                    if current.depths.is_empty() {
+                        current.depths = vec![-1; agents];
+                    }
+                    if current.parents.is_empty() {
+                        current.parents = vec![-1; agents];
+                    }
+                    // Only the root adopts before it has been adopted.
+                    let parent_depth = match current.depths.get(parent as usize) {
+                        Some(&depth) if depth >= 0 => depth,
+                        _ => 0,
+                    };
+                    set_agent_value(&mut current.depths, parent, parent_depth as u32);
+                    set_agent_value(&mut current.depths, child, parent_depth as u32 + 1);
+                    set_agent_value(&mut current.parents, child, parent_node);
+                    pending_adoptions.push((parent, child));
+                    continue;
+                }
                 let mut next = current.clone();
                 next.step = step;
                 next.meetings.clear();
+                next.adoptions.clear();
                 match event {
                     0 => {
                         if let Some(code) = reader.u8() {
@@ -1860,6 +1951,9 @@ fn read_trace(bytes: &[u8], starts: &[u32], result: &ResultData) -> (Vec<Frame>,
                     roles: Vec::new(),
                     boards: Vec::new(),
                     present: Vec::new(),
+                    depths: std::mem::take(&mut current.depths),
+                    parents: std::mem::take(&mut current.parents),
+                    adoptions: std::mem::take(&mut pending_adoptions),
                 };
                 frames.push(current.clone());
             }
@@ -2069,16 +2163,37 @@ fn refresh_notes(app: &mut AppState) {
             Some(schedule) => election_notes(&app.frames, schedule),
             None => frame_notes(&app.frames, algorithm),
         },
+        (algorithm, ..) if bfs_view::is_bfs(algorithm) => match bfs_schedules(app) {
+            Some((schedule, election)) => bfs_view::notes(&app.frames, schedule, election),
+            None => frame_notes(&app.frames, algorithm),
+        },
         _ => frame_notes(&app.frames, algorithm),
     };
     let legend = if app.groups.is_some() && algorithm == "general" {
         "generalLegend"
     } else if algorithm == "leader_election" {
         "electionLegend"
+    } else if bfs_view::is_bfs(algorithm) {
+        "bfsLegend"
     } else {
         "statusLegend"
     };
     set_legend(&app.document, legend);
+}
+
+/// The loaded BFS-tree run's phase schedule, and with leader election first
+/// the election's, which the BFS follows.
+fn bfs_schedules(app: &AppState) -> Option<(bfs_view::BfsSchedule, Option<ElectionSchedule>)> {
+    let graph = app.graph.as_ref()?;
+    let algorithm = app.config.as_ref()?.algorithm.as_str();
+    let max_degree = graph_max_degree(graph);
+    let election = (algorithm == "leader_election_bfs")
+        .then(|| ElectionSchedule::new(graph.node_count, max_degree, 0));
+    let schedule = bfs_view::BfsSchedule {
+        max_degree,
+        offset: election.map_or(0, |election| election.length()),
+    };
+    Some((schedule, election))
 }
 
 /// The loaded leader-election run's schedule. The election always takes the
@@ -2103,7 +2218,12 @@ fn election_schedule(app: &AppState) -> Option<ElectionSchedule> {
 
 /// Shows the legend with id `shown` and hides the others.
 fn set_legend(document: &Document, shown: &str) {
-    for id in ["statusLegend", "generalLegend", "electionLegend"] {
+    for id in [
+        "statusLegend",
+        "generalLegend",
+        "electionLegend",
+        "bfsLegend",
+    ] {
         if let Some(legend) = document.get_element_by_id(id) {
             let _ = legend.class_list().toggle_with_force("hidden", id != shown);
         }
@@ -3029,12 +3149,24 @@ fn render(state: &Rc<RefCell<AppState>>) {
     if show_edges {
         scene::draw_edges(&context, graph, &points, frame, &crossed, &model, &tokens);
     }
-    let election = app
+    let algorithm = app
         .config
         .as_ref()
-        .is_some_and(|config| config.algorithm == "leader_election");
+        .map_or("", |config| config.algorithm.as_str());
+    // With leader election first, the election's view lasts as long as it does.
+    let election_rounds = if algorithm == "leader_election_bfs" {
+        ElectionSchedule::new(graph.node_count, graph_max_degree(graph), 0).length()
+    } else {
+        0
+    };
+    let election = algorithm == "leader_election"
+        || (algorithm == "leader_election_bfs" && frame.step <= election_rounds);
+    let tree = bfs_view::is_bfs(algorithm) && !election;
     if election {
         draw_meetings(&context, frame, &points, &tokens);
+    }
+    if tree {
+        bfs_view::draw_edges(&context, frame, &points, &tokens.safe);
     }
     if show_ports {
         let counts: Vec<usize> = by_node.iter().map(Vec::len).collect();
@@ -3365,6 +3497,9 @@ fn render(state: &Rc<RefCell<AppState>>) {
     }
     if election {
         draw_election_labels(&context, frame, &points, radius, &tokens);
+    }
+    if tree {
+        bfs_view::draw_labels(&context, frame, &points, radius, &tokens);
     }
     draw_rooted_async_overlay(
         &context,
@@ -3793,11 +3928,19 @@ fn termination(code: u8) -> &'static str {
 fn accept_result(state: &Rc<RefCell<AppState>>, result: ResultData) {
     let mut app = state.borrow_mut();
     let starts = app.starts.clone();
-    let (frames, understood) = if result.walk_frames.is_empty() {
+    let (mut frames, understood) = if result.walk_frames.is_empty() {
         read_trace(&result.render_bytes, &starts, &result)
     } else {
         (result.walk_frames.clone(), true)
     };
+    if let (Some(graph), Some(last)) = (app.graph.as_ref(), frames.last_mut()) {
+        if bfs_view::has_tree_outputs(&result.outputs, result.positions.len()) {
+            let (depths, parents) =
+                bfs_view::tree_from_outputs(&result.outputs, &result.homes, graph);
+            last.depths = depths;
+            last.parents = parents;
+        }
+    }
     app.frames = frames;
     app.selected = None;
     app.groups = general::Groups::decode(&result.group_bytes);
@@ -3827,10 +3970,18 @@ fn accept_result(state: &Rc<RefCell<AppState>>, result: ResultData) {
     let election = config
         .as_ref()
         .is_some_and(|c| c.algorithm == "leader_election");
+    let tree = config
+        .as_ref()
+        .is_some_and(|c| bfs_view::is_bfs(&c.algorithm));
     if let Some(c) = config {
         let elected = if election {
             elected_leader(&result.outputs)
                 .map(|leader| format!(" · leader ID {}", leader + 1))
+                .unwrap_or_default()
+        } else if bfs_view::has_tree_outputs(&result.outputs, result.positions.len()) {
+            let height = result.outputs.chunks_exact(3).map(|entry| entry[0]).max();
+            height
+                .map(|height| format!(" · tree depth {height}"))
                 .unwrap_or_default()
         } else {
             String::new()
@@ -3874,6 +4025,10 @@ fn accept_result(state: &Rc<RefCell<AppState>>, result: ResultData) {
         if election {
             message.push(' ');
             message.push_str(&election_summary(&result.outputs, &result.homes));
+        }
+        if tree {
+            message.push(' ');
+            message.push_str(&bfs_view::summary(&result.outputs, result.positions.len()));
         }
         say(&app.document, &message, "");
     } else {
@@ -4356,6 +4511,16 @@ fn prepare(state: &Rc<RefCell<AppState>>, rooted: bool) -> Option<(Config, Graph
         config.agent_count = config.node_count;
         set_value(&document, "agents", &config.node_count.to_string());
     }
+    if bfs_view::is_bfs(&config.algorithm) {
+        if config.placement != "dispersed" {
+            say(&document, "The BFS tree starts with one agent per node. Choose \u{201c}One agent per node\u{201d}.", "error");
+            clear_view(state);
+            return None;
+        }
+        // n agents on n nodes, whatever the agent box says.
+        config.agent_count = config.node_count;
+        set_value(&document, "agents", &config.node_count.to_string());
+    }
     if config.family == "complete" && config.node_count > 500 {
         say(
             &document,
@@ -4436,6 +4601,16 @@ fn prepare(state: &Rc<RefCell<AppState>>, rooted: bool) -> Option<(Config, Graph
             0
         };
         config.round_limit = config.round_limit.max(schedule.length() + dispersal);
+    }
+    if bfs_view::is_bfs(&config.algorithm) {
+        // A run takes (ecc + 1) · 2Δ rounds and ecc ≤ n − 1, so n · 2Δ always
+        // fits; with leader election first, its fixed schedule as well.
+        let max_degree = graph_max_degree(&graph);
+        let mut bound = 2 * max_degree as u64 * config.node_count as u64;
+        if config.algorithm == "leader_election_bfs" {
+            bound += ElectionSchedule::new(config.node_count, max_degree, 0).length();
+        }
+        config.round_limit = config.round_limit.max(bound);
     }
     {
         let mut app = state.borrow_mut();
@@ -5232,7 +5407,9 @@ fn validate_agent_vectors(
 fn status_names(algorithm: &str) -> [&'static str; 3] {
     match algorithm {
         "rooted" => ["settler (home)", "explorer", "helper"],
-        "leader_election" => ["at home", "unsettled", "visiting"],
+        "leader_election" | "bfs_tree" | "leader_election_bfs" => {
+            ["at home", "unsettled", "visiting"]
+        }
         "random_walk" | "fault_tolerant" | "dynamic" => ["settled", "walking", "waiting"],
         _ => ["settled", "unsettled", "waiting"],
     }
@@ -5479,6 +5656,26 @@ fn inspect_json(app: &AppState) -> Option<String> {
                 memory.push(serde_json::json!([
                     "Smallest ID seen",
                     (min + 1).to_string()
+                ]));
+            }
+            // With leader election first, the tree rows wait for the first
+            // adoption, which is when the frame starts carrying depths.
+            if config.algorithm == "bfs_tree"
+                || (config.algorithm == "leader_election_bfs" && !frame.depths.is_empty())
+            {
+                let depth = bfs_view::depth(frame, agent);
+                memory.push(serde_json::json!([
+                    "Depth",
+                    depth.map_or_else(|| "none yet".to_owned(), |d| d.to_string())
+                ]));
+                let parent = frame.parents.get(agent).copied().filter(|p| *p >= 0);
+                memory.push(serde_json::json!([
+                    "Parent",
+                    match (parent, depth) {
+                        (Some(node), _) => format!("the agent at node {node}"),
+                        (None, Some(0)) => "none: the root".to_owned(),
+                        (None, _) => "none yet".to_owned(),
+                    }
                 ]));
             }
             if role == 2 {
@@ -6285,6 +6482,40 @@ mod tests {
             self.records += 1;
         }
 
+        /// A tree edge (event 5): parent, child, their nodes, then both
+        /// ports, each written as present.
+        fn tree_edge(&mut self, step: u64, edge: [u32; 4], ports: [u16; 2]) {
+            self.bytes.push(2);
+            self.bytes.extend(step.to_le_bytes());
+            self.bytes.push(5);
+            for field in edge {
+                self.bytes.extend(field.to_le_bytes());
+            }
+            for port in ports {
+                self.bytes.push(1);
+                self.bytes.extend(port.to_le_bytes());
+            }
+            self.records += 1;
+        }
+
+        /// Kind 1, a BFS-tree output: depth, parent port or none, children.
+        fn tree_output(&mut self, step: u64, agent: u32, depth: u32, children: u16) {
+            self.bytes.push(2);
+            self.bytes.extend(step.to_le_bytes());
+            self.bytes.push(8);
+            self.bytes.extend(agent.to_le_bytes());
+            self.bytes.push(1);
+            self.bytes.extend(depth.to_le_bytes());
+            if depth == 0 {
+                self.bytes.push(0);
+            } else {
+                self.bytes.push(1);
+                self.bytes.extend(0_u16.to_le_bytes());
+            }
+            self.bytes.extend(children.to_le_bytes());
+            self.records += 1;
+        }
+
         /// Every agent at home: `homes[agent]` is where it stands.
         fn checkpoint(&mut self, step: u64, homes: &[u32]) {
             self.bytes.push(3);
@@ -6345,6 +6576,133 @@ mod tests {
             walk_frames: Vec::new(),
         };
         (bytes, result)
+    }
+
+    /// The BFS problem page's example, A–E = nodes 0–4 with ID 1 at A, 2 at
+    /// C, 3 at E, 4 at B and 5 at D: the adoptions of rounds 2, 4 and 12 and
+    /// the outputs of rounds 6, 12 and 18 in `docs/bfs-tree.md`.
+    fn bfs_stream() -> (Vec<u8>, ResultData) {
+        let homes = [0, 2, 4, 1, 3];
+        let mut stream = Stream::new();
+        stream.phase(0, PHASE_START);
+        stream.checkpoint(0, &homes);
+        stream.phase(2, PHASE_VISIT_BACK);
+        stream.tree_edge(2, [0, 3, 0, 1], [0, 0]);
+        stream.checkpoint(2, &homes);
+        stream.phase(4, PHASE_VISIT_BACK);
+        stream.tree_edge(4, [0, 1, 0, 2], [1, 0]);
+        stream.checkpoint(4, &homes);
+        stream.phase(6, PHASE_VISIT_BACK);
+        stream.tree_output(6, 0, 0, 2);
+        stream.checkpoint(6, &homes);
+        stream.phase(12, PHASE_VISIT_BACK);
+        stream.tree_edge(12, [1, 2, 2, 4], [2, 0]);
+        stream.tree_edge(12, [3, 4, 1, 3], [2, 0]);
+        stream.tree_output(12, 1, 1, 1);
+        stream.tree_output(12, 3, 1, 1);
+        stream.checkpoint(12, &homes);
+        stream.phase(18, PHASE_VISIT_BACK);
+        stream.tree_output(18, 2, 2, 0);
+        stream.tree_output(18, 4, 2, 0);
+        stream.checkpoint(18, &homes);
+        let bytes = stream.finish();
+        let result = ResultData {
+            positions: homes.to_vec(),
+            statuses: vec![0; 5],
+            homes: vec![0, 2, 4, 1, 3],
+            termination_code: 0,
+            rounds: 18,
+            moves: 24,
+            probes: 12,
+            render_record_count: 0,
+            render_truncated: false,
+            render_bytes: bytes.clone(),
+            group_bytes: Vec::new(),
+            outputs: vec![0, -1, 2, 1, 0, 1, 2, 0, 0, 1, 0, 1, 2, 0, 0],
+            rendezvous: None,
+            visible_ids: Vec::new(),
+            walk_frames: Vec::new(),
+        };
+        (bytes, result)
+    }
+
+    #[test]
+    fn a_bfs_trace_carries_depths_parents_and_adoptions() {
+        let (bytes, result) = bfs_stream();
+        let (frames, understood) = read_trace(&bytes, &[0, 2, 4, 1, 3], &result);
+        assert!(understood);
+        let at = |step: u64| {
+            frames
+                .iter()
+                .rev()
+                .find(|frame| frame.step == step)
+                .expect("a frame for the step")
+                .clone()
+        };
+        // Round 2: B's agent (3) takes depth 1 with parent A (node 0).
+        assert_eq!(at(2).adoptions, vec![(0, 3)]);
+        assert_eq!(at(2).depths, vec![0, -1, -1, 1, -1]);
+        assert_eq!(at(2).parents, vec![-1, -1, -1, 0, -1]);
+        // Round 12: E's agent (2) under C (node 2), D's agent (4) under B.
+        assert_eq!(at(12).adoptions, vec![(1, 2), (3, 4)]);
+        assert_eq!(at(12).depths, vec![0, 1, 2, 1, 2]);
+        assert_eq!(at(12).parents, vec![-1, 0, 2, 0, 1]);
+        assert!(at(6).adoptions.is_empty());
+        // A tree edge in a visit-back round rides on its checkpoint.
+        assert_eq!(frames.iter().filter(|frame| frame.step == 2).count(), 2);
+
+        let schedule = bfs_view::BfsSchedule {
+            max_degree: 3,
+            offset: 0,
+        };
+        let notes = bfs_view::notes(&frames, schedule, None);
+        let note = |step: u64| {
+            let index = frames.iter().rposition(|frame| frame.step == step).unwrap();
+            notes[index].clone()
+        };
+        assert!(notes[0].starts_with("Start"));
+        assert_eq!(
+            note(12),
+            "Round 12 \u{b7} phase 1 \u{b7} port 2 back \u{b7} depth-1 agents visit: ID 2, \
+             ID 4 \u{b7} they halt, their children known \u{b7} ID 3 takes depth 2, parent ID \
+             2, ID 5 takes depth 2, parent ID 4"
+        );
+    }
+
+    #[test]
+    fn a_rooted_disp_tree_edge_keeps_its_own_frame() {
+        // Outside a visit-back round a tree edge is RootedDisp's, decoded as
+        // before: its own frame, and no BFS depths or parents.
+        let mut stream = Stream::new();
+        stream.phase(0, PHASE_START);
+        stream.checkpoint(0, &[0, 0]);
+        stream.phase(1, PHASE_MOVEMENT);
+        stream.tree_edge(1, [1, 0, 0, 1], [0, 0]);
+        stream.checkpoint(1, &[0, 1]);
+        let bytes = stream.finish();
+        let result = ResultData {
+            positions: vec![0, 1],
+            statuses: vec![0; 2],
+            homes: vec![0, 1],
+            termination_code: 0,
+            rounds: 1,
+            moves: 1,
+            probes: 0,
+            render_record_count: 0,
+            render_truncated: false,
+            render_bytes: bytes.clone(),
+            group_bytes: Vec::new(),
+            outputs: Vec::new(),
+            rendezvous: None,
+            visible_ids: Vec::new(),
+            walk_frames: Vec::new(),
+        };
+        let (frames, understood) = read_trace(&bytes, &[0, 0], &result);
+        assert!(understood);
+        assert_eq!(frames.iter().filter(|frame| frame.step == 1).count(), 3);
+        assert!(frames
+            .iter()
+            .all(|frame| frame.depths.is_empty() && frame.parents.is_empty()));
     }
 
     #[test]

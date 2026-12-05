@@ -19,7 +19,7 @@ pub use graphs::{
 };
 pub use placements::{place_agents, PlacementError, PlacementSpec, MAX_AGENTS};
 pub use runner::{
-    check_placement, default_round_limit, execute_many_parallel, execute_one,
+    bfs_tree_round_limit, check_placement, default_round_limit, execute_many_parallel, execute_one,
     leader_election_round_limit, preflight, prepare_run, requires_rooted_start,
     rooted_async_schedule, BuiltinRunner, PreparedRun, RunError, RunRequest, RunResult,
     SimulationRunner,

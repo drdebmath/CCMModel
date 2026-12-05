@@ -138,6 +138,10 @@ await js("(() => { const s = document.getElementById('algorithm'); s.value = 're
 await sleep(150);
 const rendezvous = await js(`({ agents: ccm.settings.values.agents, labels: !document.querySelector('[data-key="labels"]').hidden, families: [...document.getElementById("set-family").options].map((o) => o.value).join(",") })`);
 check("Rendezvous: two agents, the labels box, trees only", rendezvous.agents === 2 && rendezvous.labels && !/complete|grid|cycle/.test(rendezvous.families), JSON.stringify(rendezvous));
+await js("(() => { const s = document.getElementById('algorithm'); s.value = 'bfs_tree'; s.dispatchEvent(new Event('change')); })()");
+await sleep(150);
+const tree = await js(`({ agents: ccm.settings.values.agents, nodes: ccm.settings.values.nodes, placement: ccm.settings.values.placement, agentsLocked: document.getElementById("set-agents-n").disabled, placementLocked: document.getElementById("set-placement").disabled })`);
+check("BFS tree: one agent on every node, the agent count follows the nodes and the placement is fixed", tree.agents === tree.nodes && tree.placement === "dispersed" && tree.agentsLocked && tree.placementLocked, JSON.stringify(tree));
 await js("(() => { const s = document.getElementById('algorithm'); s.value = 'drop'; s.dispatchEvent(new Event('change')); })()");
 await sleep(150);
 check("choosing another algorithm lifts the locks and gives the reader's values back", await js(`!document.getElementById("set-placement").disabled && !document.getElementById("set-agents-n").disabled && ccm.settings.values.agents !== 2`));

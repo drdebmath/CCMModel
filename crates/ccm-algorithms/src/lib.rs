@@ -8,9 +8,13 @@
 //! `leader_election` is not a dispersion algorithm: it starts from a dispersed
 //! placement (or disperses with `rooted_disp` first) and gives every agent an
 //! output. `rendezvous` is not a dispersion either: two labelled agents meet in
-//! a tree (Dessmark et al.). Every module is a self-contained, deterministic
-//! simulation over a `ccm_core::PortGraph`. Tests live in `ccm-experiments/tests`.
+//! a tree (Dessmark et al.). `bfs_tree` builds a breadth-first spanning tree
+//! from a dispersed start, with a known root or one `leader_election` elects,
+//! and gives every agent its depth, parent and children. Every module is a
+//! self-contained, deterministic simulation over a `ccm_core::PortGraph`.
+//! Tests live in `ccm-experiments/tests`.
 
+pub mod bfs_tree;
 pub mod common;
 pub mod drop_and_freeze;
 pub mod dynamic_disp;
