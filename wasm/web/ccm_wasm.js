@@ -17,15 +17,6 @@ function getStringFromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return cachedTextDecoder.decode(getUint8ArrayMemory0().subarray(ptr, ptr + len));
 }
-/**
- * The slot, 1–12, of `GeneralDisp` time step `step`.
- * @param {bigint} step
- * @returns {number}
- */
-export function general_disp_slot(step) {
-    const ret = wasm.general_disp_slot(step);
-    return ret;
-}
 
 let cachedUint32ArrayMemory0 = null;
 
@@ -45,6 +36,21 @@ function passArray32ToWasm0(arg, malloc) {
     return ptr;
 }
 
+function takeFromExternrefTable0(idx) {
+    const value = wasm.__wbindgen_export_0.get(idx);
+    wasm.__externref_table_dealloc(idx);
+    return value;
+}
+/**
+ * The slot, 1–12, of `GeneralDisp` time step `step`.
+ * @param {bigint} step
+ * @returns {number}
+ */
+export function general_disp_slot(step) {
+    const ret = wasm.general_disp_slot(step);
+    return ret;
+}
+
 let cachedUint16ArrayMemory0 = null;
 
 function getUint16ArrayMemory0() {
@@ -60,15 +66,9 @@ function passArray16ToWasm0(arg, malloc) {
     WASM_VECTOR_LEN = arg.length;
     return ptr;
 }
-
-function takeFromExternrefTable0(idx) {
-    const value = wasm.__wbindgen_export_0.get(idx);
-    wasm.__externref_table_dealloc(idx);
-    return value;
-}
 /**
  * Algorithm selector shared by native and browser callers.
- * @enum {0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8}
+ * @enum {0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10}
  */
 export const AlgorithmSelector = Object.freeze({
     HelpByScouts: 0, "0": "HelpByScouts",
@@ -99,6 +99,15 @@ export const AlgorithmSelector = Object.freeze({
      * [`WasmSimulation::set_labels`].
      */
     Rendezvous: 8, "8": "Rendezvous",
+    /**
+     * BFS tree by agents from a known root, ID 1: one agent per node,
+     * dispersed.
+     */
+    BfsTree: 9, "9": "BfsTree",
+    /**
+     * Leader election, then the BFS tree from the elected leader.
+     */
+    LeaderElectionBfs: 10, "10": "LeaderElectionBfs",
 });
 /**
  * Trace policy. `Bounded` uses the supplied record and sampling limits.
@@ -247,7 +256,9 @@ export class SimulationOutput {
      * Each agent's output in dense agent order, for algorithms that compute
      * one; empty for the dispersion algorithms or when the run stopped
      * early. Leader election: the leader's agent ID, so an agent is the
-     * leader exactly when its entry is its own index.
+     * leader exactly when its entry is its own index. BFS tree: three entries
+     * per agent, its depth, the port at its home leading to its parent (-1 at
+     * the root) and its number of children.
      * @returns {Int32Array}
      */
     outputs() {

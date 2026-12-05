@@ -8,7 +8,8 @@ notes say why. Read [behavior-spec.md](behavior-spec.md) for Drop-and-Freeze and
 Help-by-Scouts, [p1tree.md](p1tree.md) for P1Tree,
 [rooted-disp.md](rooted-disp.md) for RootedDisp,
 [leader-election.md](leader-election.md) for leader election,
-[rendezvous.md](rendezvous.md) for Rendezvous, and the
+[rendezvous.md](rendezvous.md) for Rendezvous,
+[bfs-tree.md](bfs-tree.md) for the BFS tree, and the
 [gap and trace note](2507.01298-optimal-dispersion-under-asynchrony/gap-and-trace-note.md)
 for RootedAsync, before drawing conclusions from any of them. The interactive version, [`docs.html`](../docs.html),
 explains every box and opens its code.
@@ -34,6 +35,7 @@ question (its arrows are the answers), dashed = a helper the step calls.
 - [Rendezvous](#rendezvous) — `ccm-algorithms`
 - [FaultTolerantDisp](#faulttolerantdisp) — `ccm-algorithms`
 - [DynamicDisp](#dynamicdisp) — `ccm-algorithms`
+- [BFS tree](#bfs-tree) — `ccm-algorithms`
 
 ---
 
@@ -5534,6 +5536,597 @@ fn augmenting_path(
 }
 ```
 
+
+---
+
+## BFS tree
+
+A breadth-first spanning tree built by agents that stand one per node, from a known root: the `O(DΔ)` method that Chand, Kumar and Molla (arXiv:2506.19365) cite from their NETYS 2024 paper, as the problem page states it. Not a dispersion: the result is an output for every agent, its depth, its parent port and its children. [bfs-tree.md](bfs-tree.md) has the model, the decisions taken where the sources leave a choice, and the problem page's example round by round.
+
+Phase `d` is `2Δ` rounds. In its round `2j + 1` every agent of depth `d` with a port `j` leaves home through it, and in round `2j + 2` comes back. A visited agent with no depth takes depth `d + 1` and the visitor's home as its parent. An agent halts at the end of its own phase, so the run takes exactly `(ecc + 1) · 2Δ` rounds, `ecc` being the root's distance to the farthest node.
+
+```mermaid
+flowchart TD
+    classDef k_entry fill:#e8eaff,stroke:#5b6cf0,color:#111,stroke-width:1.5px
+    classDef k_step fill:#ffffff,stroke:#8b98b3,color:#111
+    classDef k_decision fill:#fff4dc,stroke:#c98a12,color:#111
+    classDef k_end fill:#ddf6ef,stroke:#0f9e82,color:#111,stroke-width:1.5px
+    classDef k_aside fill:#f6f7fa,stroke:#8b98b3,color:#333,stroke-dasharray:4 3
+    subgraph lane0["Start"]
+        start(["Build the tree<br/><small>simulate()</small>"])
+        elected{"Leader election first?<br/><small>RootChoice</small>"}
+        elect["Elect the root<br/><small>elect_then_build()</small>"]
+        homes["Each agent at its home; the root has depth 0<br/><small>Bfs::new()</small>"]
+    end
+    subgraph lane1["Phases"]
+        phase["Phase d: the depth-d agents visit<br/><small>build()</small>"]
+        out["Out: depth-d agents leave by port j<br/><small>visit_out()</small>"]
+        commit["One synchronous round<br/><small>commit()</small>"]
+        back["Back: look at the node, then return<br/><small>visit_back()</small>"]
+        adopt["Depthless host takes depth d + 1<br/><small>adopt()</small>"]
+        phaseend{"Last port of the phase?<br/><small>j = Δ − 1</small>"}
+        halt["The depth-d agents halt<br/><small>halt()</small>"]
+        more{"Any agent of depth d + 1?<br/><small>visitors</small>"}
+    end
+    subgraph lane2["End"]
+        validate["Every agent home, with a depth<br/><small>validate_final()</small>"]
+        done(["Completed<br/><small>Termination::Completed</small>"])
+    end
+    start --> elected
+    elected -- "yes" --> elect
+    elected -- "no" --> homes
+    elect --> homes
+    homes --> phase
+    phase --> out
+    out --> back
+    back --> phaseend
+    phaseend -- "no: next port" --> out
+    phaseend -- "yes" --> halt
+    halt --> more
+    more -- "yes: next phase" --> phase
+    more -- "no" --> validate
+    validate --> done
+    out -. "each round" .-> commit
+    back -. "depthless host" .-> adopt
+    class start k_entry
+    class elected k_decision
+    class elect k_step
+    class homes k_step
+    class phase k_step
+    class out k_step
+    class commit k_aside
+    class back k_step
+    class adopt k_aside
+    class phaseend k_decision
+    class halt k_step
+    class more k_decision
+    class validate k_step
+    class done k_end
+```
+
+**Notes**
+
+- Every round of a phase is committed, also those in which nobody moves: the agents keep in step only by counting rounds.
+- The first visit wins (bfs-tree.md, decision 1): a host that already has a depth ignores later visitors, and visitors that arrive in the same round go to the smallest ID. Each visitor sees who is on the node, so it knows at once whether it got the child.
+- Only depth-`d` agents leave home in phase `d`, so a visit that can give a depth always finds the node's own agent at home. Two depth-`d` neighbours that visit each other's homes in the same round meet nobody, which changes nothing: both already have a depth.
+- With leader election first, `leader_election::simulate()` runs to its end and the elected leader, ID 1, starts the BFS in the next round. A placement other than one agent per node, or a graph that is not connected, is refused before the first round.
+- Round limit: checked before every round; a run stopped early has no outputs.
+
+### Code
+
+`simulate` — [crates/ccm-algorithms/src/bfs_tree.rs:222](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/bfs_tree.rs#L222-L283)
+
+```rust
+/// Runs the BFS with caller-supplied metrics and recorder.
+///
+/// The agents start one per node. With [`RootChoice::Elected`] leader
+/// election runs first. `round_limit` bounds all rounds together. Reaching it
+/// returns the partial state as [`Termination::RoundLimitReached`], with no
+/// outputs.
+///
+/// # Errors
+///
+/// Returns an error for an empty graph, no agents, a number of agents other
+/// than the number of nodes, a start outside the graph, two agents on one
+/// node, a graph that is not connected, a failed election, or a broken
+/// invariant.
+pub fn simulate<M: Metrics, R: Recorder>(
+    graph: &PortGraph,
+    starts: &[NodeId],
+    root_choice: RootChoice,
+    round_limit: u64,
+    metrics: M,
+    recorder: R,
+) -> Result<(BfsResult, M, R), BfsError> {
+    let nodes = graph.node_count();
+    if nodes == 0 {
+        return Err(BfsError::EmptyGraph);
+    }
+    if starts.is_empty() {
+        return Err(BfsError::NoAgents);
+    }
+    if starts.len() != nodes {
+        return Err(BfsError::AgentCountMismatch {
+            agents: starts.len(),
+            nodes,
+        });
+    }
+    if let Some(&outside) = starts.iter().find(|node| node.index() >= nodes) {
+        return Err(BfsError::InvalidStart(outside));
+    }
+    let mut seen = vec![false; nodes];
+    if starts
+        .iter()
+        .any(|node| std::mem::replace(&mut seen[node.index()], true))
+    {
+        return Err(BfsError::NotDispersed);
+    }
+    if !connected(graph) {
+        return Err(BfsError::Disconnected);
+    }
+    match root_choice {
+        RootChoice::Known => Bfs::new(
+            graph,
+            starts,
+            RootChoice::Known,
+            AgentId(0),
+            0,
+            round_limit,
+            metrics,
+            recorder,
+        )?
+        .run(),
+        RootChoice::Elected => elect_then_build(graph, starts, round_limit, metrics, recorder),
+    }
+}
+```
+
+`elect_then_build` — [crates/ccm-algorithms/src/bfs_tree.rs:285](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/bfs_tree.rs#L285-L359)
+
+```rust
+/// Leader election first, then the BFS from the elected leader, in the next
+/// round. If the round limit stops the election, the result has no root and
+/// no outputs.
+fn elect_then_build<M: Metrics, R: Recorder>(
+    graph: &PortGraph,
+    starts: &[NodeId],
+    round_limit: u64,
+    metrics: M,
+    recorder: R,
+) -> Result<(BfsResult, M, R), BfsError> {
+    let nodes = graph.node_count();
+    let root_choice = RootChoice::Elected;
+    let (election, metrics, recorder) =
+        leader_election::simulate(graph, starts, round_limit, metrics, recorder)
+            .map_err(BfsError::Election)?;
+    if election.termination != Termination::Completed {
+        let delta = max_degree(graph);
+        let agents = election
+            .agents
+            .iter()
+            .enumerate()
+            .map(|(index, agent)| BfsAgent {
+                node: agent.node,
+                home: agent.home,
+                memory: BfsMemory {
+                    id: paper_id(index),
+                    ..BfsMemory::default()
+                },
+                child_ports: Vec::new(),
+                memory_bits: memory_bits_per_agent(
+                    nodes,
+                    delta,
+                    graph.degree(starts[index]).unwrap_or(0),
+                ),
+                output: None,
+            })
+            .collect();
+        let result = BfsResult {
+            termination: election.termination,
+            root_choice,
+            root: None,
+            agents,
+            rounds: election.rounds,
+            stats: BfsStats {
+                max_degree: delta,
+                election_rounds: election.rounds,
+                ..BfsStats::default()
+            },
+        };
+        return Ok((result, metrics, recorder));
+    }
+    let mut leaders = election
+        .agents
+        .iter()
+        .enumerate()
+        .filter(|(_, agent)| agent.memory.is_leader)
+        .map(|(index, _)| agent_id(index));
+    let root = leaders
+        .next()
+        .ok_or(broken(InvariantViolation::InvalidParent))?;
+    if leaders.next().is_some() {
+        return Err(broken(InvariantViolation::InvalidParent));
+    }
+    Bfs::new(
+        graph,
+        starts,
+        RootChoice::Elected,
+        root,
+        election.rounds,
+        round_limit,
+        metrics,
+        recorder,
+    )?
+    .run()
+}
+```
+
+`new` — [crates/ccm-algorithms/src/bfs_tree.rs:456](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/bfs_tree.rs#L456-L508)
+
+```rust
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        graph: &'g PortGraph,
+        homes: &[NodeId],
+        root_choice: RootChoice,
+        root: AgentId,
+        rounds: u64,
+        round_limit: u64,
+        metrics: M,
+        recorder: R,
+    ) -> Result<Self, BfsError> {
+        let n = homes.len();
+        let mut store = AgentStore::new(graph.node_count(), homes)?;
+        for (index, &home) in homes.iter().enumerate() {
+            store.mark_settled(agent_id(index), home)?;
+        }
+        let mut memory: Vec<BfsMemory> = (0..n)
+            .map(|index| BfsMemory {
+                id: paper_id(index),
+                ..BfsMemory::default()
+            })
+            .collect();
+        memory[root.index()].depth = Some(0);
+        let degrees = homes
+            .iter()
+            .map(|&home| graph.degree(home).unwrap_or(0))
+            .collect();
+        let delta = max_degree(graph);
+        Ok(Self {
+            graph,
+            store,
+            memory,
+            children: vec![Vec::new(); n],
+            degrees,
+            root_choice,
+            root,
+            delta,
+            round_limit,
+            rounds,
+            stats: BfsStats {
+                max_degree: delta,
+                election_rounds: rounds,
+                ..BfsStats::default()
+            },
+            metrics,
+            recorder,
+            pins_set: false,
+            intents: Vec::with_capacity(n),
+            visitors: Vec::with_capacity(n),
+            candidates: Vec::with_capacity(n),
+            events: Vec::new(),
+        })
+    }
+```
+
+`build` — [crates/ccm-algorithms/src/bfs_tree.rs:568](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/bfs_tree.rs#L568-L616)
+
+```rust
+    /// Phase after phase until the agents of the last depth have visited and
+    /// halted.
+    fn build(&mut self) -> Result<(), Halt> {
+        if self.delta == 0 {
+            // A single agent: no neighbours and no rounds; it is the root.
+            let root = self.root;
+            self.halt(&[root]);
+            self.record(Phase::Other);
+            return Ok(());
+        }
+        for depth in 0.. {
+            // The agents of this depth visit; most ports first, so that the
+            // visitors of round j are a prefix of the list.
+            self.visitors.clear();
+            for index in 0..self.memory.len() {
+                if self.memory[index].depth == Some(depth) {
+                    self.visitors.push(agent_id(index));
+                }
+            }
+            if self.visitors.is_empty() {
+                break;
+            }
+            let degrees = &self.degrees;
+            self.visitors
+                .sort_unstable_by_key(|agent| (Reverse(degrees[agent.index()]), *agent));
+            for j in 0..self.delta {
+                let count = self
+                    .visitors
+                    .partition_point(|agent| self.degrees[agent.index()] > j);
+                self.visit_out(PortId(j), count)?;
+                self.visit_back(depth, PortId(j), count, j + 1 == self.delta)?;
+            }
+            self.stats.phases += 1;
+            self.metrics.macro_round();
+            let deepest = self
+                .memory
+                .iter()
+                .filter_map(|memory| memory.depth)
+                .max()
+                .unwrap_or(0);
+            let undecided = self.memory.iter().filter(|m| m.depth.is_none()).count();
+            self.metrics.observe_state(
+                undecided,
+                usize::try_from(deepest).unwrap_or(usize::MAX),
+                self.memory.len(),
+            );
+        }
+        Ok(())
+    }
+```
+
+`visit_out` — [crates/ccm-algorithms/src/bfs_tree.rs:618](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/bfs_tree.rs#L618-L646)
+
+```rust
+    /// An out round: the first `count` visitors leave home through `port`.
+    fn visit_out(&mut self, port: PortId, count: usize) -> Result<(), Halt> {
+        self.check_limit()?;
+        self.intents.clear();
+        for index in 0..count {
+            let agent = self.visitors[index];
+            let home = self.store.vacate_home(agent)?;
+            self.intents.push(MoveIntent {
+                agent,
+                from: home,
+                port,
+            });
+            if self.recorder.enabled() {
+                self.events.push(SimulationEvent::AgentStateChanged {
+                    agent,
+                    from: AgentStatus::Settled,
+                    to: AgentStatus::SettledScout,
+                });
+            }
+        }
+        self.commit(RoundKind::ProbeOut)?;
+        for _ in 0..count {
+            self.metrics.port_probe();
+            self.metrics.probe_out_traversal();
+        }
+        self.stats.visits += u64::try_from(count).unwrap_or(u64::MAX);
+        self.record(Phase::VisitOut);
+        Ok(())
+    }
+```
+
+`commit` — [crates/ccm-algorithms/src/bfs_tree.rs:795](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/bfs_tree.rs#L795-L830)
+
+```rust
+    /// One synchronous round: the moves in `self.intents`, possibly none, are
+    /// validated and committed together, and the round is counted.
+    fn commit(&mut self, kind: RoundKind) -> Result<(), Halt> {
+        if self.intents.is_empty() {
+            // Nobody moves. Incoming ports still become ⊥, as in every round.
+            if self.pins_set {
+                self.store.begin_step();
+                self.pins_set = false;
+            }
+        } else {
+            apply_move_intents(
+                self.graph,
+                &mut self.store,
+                &mut self.intents,
+                &mut self.metrics,
+            )?;
+            self.pins_set = true;
+        }
+        self.rounds += 1;
+        self.stats.bfs_rounds += 1;
+        self.metrics.logical_rounds(kind, 1);
+        if self.recorder.enabled() {
+            for index in 0..self.intents.len() {
+                let intent = self.intents[index];
+                let state = *self.state(intent.agent);
+                self.events.push(SimulationEvent::AgentMoved {
+                    agent: intent.agent,
+                    from: intent.from,
+                    to: state.node,
+                    out_port: intent.port,
+                    in_port: state.arrival_port,
+                });
+            }
+        }
+        Ok(())
+    }
+```
+
+`visit_back` — [crates/ccm-algorithms/src/bfs_tree.rs:648](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/bfs_tree.rs#L648-L718)
+
+```rust
+    /// A back round: each visitor looks at the node it stands on. A depthless
+    /// agent at home there takes depth `depth + 1`, with the smallest visitor
+    /// of this round as its parent. Then the visitors go back through the port
+    /// they arrived by. At the end of the phase they halt.
+    fn visit_back(
+        &mut self,
+        depth: u32,
+        port: PortId,
+        count: usize,
+        last_of_phase: bool,
+    ) -> Result<(), Halt> {
+        self.check_limit()?;
+        self.intents.clear();
+        self.candidates.clear();
+        for index in 0..count {
+            let visitor = self.visitors[index];
+            let state = *self.state(visitor);
+            let node = state.node;
+            match self.store.settled_agent_at(node) {
+                Some(host) => {
+                    // Only depth-d agents leave home in phase d, so the agent
+                    // settled here is the node's own agent. Checked, never
+                    // assumed.
+                    let host_state = self.state(host);
+                    if host_state.node != node || host_state.home != Some(node) {
+                        return Err(broken(InvariantViolation::InvalidAgentNode).into());
+                    }
+                    if self.memory[host.index()].depth.is_none() {
+                        self.candidates.push((host, visitor));
+                    } else {
+                        self.stats.visits_to_agents_with_depth += 1;
+                    }
+                }
+                // The node's agent is itself visiting: it has depth d already.
+                None => self.stats.visits_while_away += 1,
+            }
+            let back = state
+                .arrival_port
+                .ok_or(broken(InvariantViolation::InvalidTraversal))?;
+            self.intents.push(MoveIntent {
+                agent: visitor,
+                from: node,
+                port: back,
+            });
+        }
+        self.adopt(depth, port)?;
+        self.commit(RoundKind::ProbeBack)?;
+        for index in 0..count {
+            let visitor = self.visitors[index];
+            let state = *self.state(visitor);
+            if state.home != Some(state.node) {
+                return Err(broken(InvariantViolation::InvalidTraversal).into());
+            }
+            self.store.return_home(visitor)?;
+            self.metrics.probe_back_traversal();
+            if self.recorder.enabled() {
+                self.events.push(SimulationEvent::AgentStateChanged {
+                    agent: visitor,
+                    from: AgentStatus::SettledScout,
+                    to: AgentStatus::Settled,
+                });
+            }
+        }
+        if last_of_phase {
+            let visitors = std::mem::take(&mut self.visitors);
+            self.halt(&visitors);
+            self.visitors = visitors;
+        }
+        self.record(Phase::VisitBack);
+        Ok(())
+    }
+```
+
+`adopt` — [crates/ccm-algorithms/src/bfs_tree.rs:720](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/bfs_tree.rs#L720-L769)
+
+```rust
+    /// Each depthless host found this round takes depth `depth + 1` and the
+    /// smallest visitor on its node as its parent (decision 1: the first visit
+    /// wins, and within a round the smallest ID). The parent records `port`,
+    /// the port it left home through, as a child port. Every visitor sees who
+    /// is on the node, so each knows at once whether it was chosen.
+    fn adopt(&mut self, depth: u32, port: PortId) -> Result<(), Halt> {
+        if self.candidates.is_empty() {
+            return Ok(());
+        }
+        self.candidates.sort_unstable();
+        let mut index = 0;
+        while index < self.candidates.len() {
+            let (host, parent) = self.candidates[index];
+            let mut end = index + 1;
+            while end < self.candidates.len() && self.candidates[end].0 == host {
+                end += 1;
+            }
+            if end - index > 1 {
+                self.stats.same_round_ties += 1;
+            }
+            index = end;
+
+            let parent_state = *self.state(parent);
+            let child_node = parent_state.node;
+            let parent_node = parent_state
+                .home
+                .ok_or(broken(InvariantViolation::InvalidParent))?;
+            let child_port = parent_state
+                .arrival_port
+                .ok_or(broken(InvariantViolation::InvalidTraversal))?;
+            let host_memory = &mut self.memory[host.index()];
+            host_memory.depth = Some(depth + 1);
+            host_memory.parent = Some(child_port);
+            self.children[parent.index()].push(port);
+            let parent_memory = &mut self.memory[parent.index()];
+            parent_memory.children = parent_memory.children.saturating_add(1);
+            self.stats.adoptions += 1;
+            if self.recorder.enabled() {
+                self.events.push(SimulationEvent::TreeEdgeAdded {
+                    parent,
+                    child: host,
+                    parent_node,
+                    child_node,
+                    parent_port: Some(port),
+                    child_port: Some(child_port),
+                });
+            }
+        }
+        Ok(())
+    }
+```
+
+`halt` — [crates/ccm-algorithms/src/bfs_tree.rs:771](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/bfs_tree.rs#L771-L785)
+
+```rust
+    /// The agents in `agents` have visited every neighbour: their output is
+    /// final and they halt (decision 2).
+    fn halt(&mut self, agents: &[AgentId]) {
+        for &agent in agents {
+            let memory = &mut self.memory[agent.index()];
+            memory.halted = true;
+            let decided = output(*memory);
+            if self.recorder.enabled() {
+                self.events.push(SimulationEvent::OutputDecided {
+                    agent,
+                    output: decided,
+                });
+            }
+        }
+    }
+```
+
+`validate_final` — [crates/ccm-algorithms/src/bfs_tree.rs:867](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/bfs_tree.rs#L867-L889)
+
+```rust
+    /// The end of the run: every agent is at home, settled, with a depth, and
+    /// halted; the child records number `n − 1`.
+    fn validate_final(&self) -> Result<(), BfsError> {
+        for index in 0..self.store.len() {
+            let agent = agent_id(index);
+            let state = self.state(agent);
+            if state.status != AgentStatus::Settled
+                || state.home != Some(state.node)
+                || self.store.settled_agent_at(state.node) != Some(agent)
+            {
+                return Err(broken(InvariantViolation::OwnershipIndexMismatch));
+            }
+            let memory = self.memory[index];
+            if memory.depth.is_none() || !memory.halted {
+                return Err(broken(InvariantViolation::InvalidParent));
+            }
+        }
+        let records: usize = self.children.iter().map(Vec::len).sum();
+        if records + 1 != self.store.len() {
+            return Err(broken(InvariantViolation::InvalidParent));
+        }
+        Ok(())
+    }
+```
+
 ---
 
 ## Reading the four together
@@ -5574,3 +6167,9 @@ together rather than spread out.
 | Port labels | as given; the walk leaves by the port after the entry port |
 | Tree | the graph itself; refused if it is not one |
 | Stops when | both agents stand on one node at the end of a round, or the round limit |
+
+The BFS tree is not a dispersion either: like leader election it starts where the
+dispersions end, one agent per node, and every agent outputs its depth, its parent
+port and its children. Its cost is fixed by the root's eccentricity and `Δ`:
+exactly `(ecc + 1) · 2Δ` rounds, whatever the port labels; the labels change only
+which BFS tree it builds.
