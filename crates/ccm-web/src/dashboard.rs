@@ -161,11 +161,13 @@ fn build_jobs(config: &SweepConfig) -> (Array, Vec<Series>) {
             config.seed,
         );
         let election = config.algorithm == "leader_election";
+        let mis = config.algorithm == "mis";
         for agents in config.agent_counts() {
-            // Leader election needs one agent per node, so each of its points
-            // is a graph of `agents` nodes with one agent on each, and the
-            // schedule's fixed length always fits the limit.
-            let (graph, starts, round_limit) = if election {
+            // Leader election and MIS need one agent per node, so each of
+            // their points is a graph of `agents` nodes with one agent on each.
+            // Election's fixed schedule, and MIS's round bound, always fit the
+            // limit.
+            let (graph, starts, round_limit) = if election || mis {
                 let graph = make_graph_full(
                     family,
                     agents,
@@ -173,14 +175,21 @@ fn build_jobs(config: &SweepConfig) -> (Array, Vec<Series>) {
                     config.tree_branching,
                     config.seed,
                 );
-                let schedule = crate::ElectionSchedule::new(
-                    graph.node_count,
-                    crate::graph_max_degree(&graph),
-                    0,
-                );
-                let starts: Vec<u32> = (0..graph.node_count as u32).collect();
-                let limit = config.round_limit.max(schedule.length());
-                (graph, js_sys::Uint32Array::from(&starts[..]), limit)
+                if mis {
+                    // The whole group starts on node 0.
+                    let limit = config.round_limit.max(crate::mis_round_bound(&graph, 0));
+                    let starts = js_sys::Uint32Array::new_with_length(graph.node_count as u32);
+                    (graph, starts, limit)
+                } else {
+                    let schedule = crate::ElectionSchedule::new(
+                        graph.node_count,
+                        crate::graph_max_degree(&graph),
+                        0,
+                    );
+                    let starts: Vec<u32> = (0..graph.node_count as u32).collect();
+                    let limit = config.round_limit.max(schedule.length());
+                    (graph, js_sys::Uint32Array::from(&starts[..]), limit)
+                }
             } else {
                 // Rooted at node 0: P1Tree is defined for a rooted start, and
                 // using the same placement for every algorithm keeps the
@@ -884,6 +893,10 @@ pub fn start_dashboard() -> Result<(), JsValue> {
                     "Leader election needs one agent per node: each point is a graph with as many \
                      nodes as agents, one agent on each, so the x axis is n. The Nodes box is not \
                      used, and the round limit is raised to fit the schedule."
+                } else if algorithm == "mis" {
+                    "MIS by agents needs one agent per node: each point is a graph with as many \
+                     nodes as agents, all agents starting on node 0, so the x axis is n. The Nodes \
+                     box is not used, and the round limit is raised to the round bound."
                 } else {
                     "All agents start at node 0, so the classes are compared on the same placement."
                 },
