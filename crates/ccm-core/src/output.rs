@@ -11,4 +11,17 @@ pub enum AgentOutput {
     /// Leader election: whether this agent is the leader, and the agent it
     /// learnt is the leader.
     Leader { is_leader: bool, leader: AgentId },
+    /// Maximal independent set: the colour this agent fixed. The black agents
+    /// stand on a maximal independent set.
+    Mis { colour: MisColour },
+}
+
+/// The colour an agent outputs in the MIS algorithm. The paper's third colour,
+/// white, is internal ("not yet decided") and is never an output.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MisColour {
+    /// In the independent set.
+    Black,
+    /// Not in the set; has a black neighbour.
+    Grey,
 }
