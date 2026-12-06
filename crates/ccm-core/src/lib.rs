@@ -31,7 +31,7 @@ pub use metrics::{ComplexityMetrics, LogicalMemory, Metrics, NoMetrics, RoundKin
 pub use model::{
     CommunicationModel, ModelAssumptions, NodeMemoryModel, WhiteboardError, Whiteboards,
 };
-pub use output::AgentOutput;
+pub use output::{AgentOutput, MisColour};
 pub use rng::{agent_rng_streams, AgentRng, DeterministicRng};
 pub use scheduler::{apply_move_intents, MoveIntent, SchedulerError};
 pub use termination::{InvalidConfiguration, InvariantViolation, Termination};
