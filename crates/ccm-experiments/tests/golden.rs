@@ -2,7 +2,8 @@
 //! `tests/golden/sweep.csv` byte for byte. Rooted runs of every dispersion
 //! algorithm come first, then a multi-start comparison of the algorithms
 //! defined for scattered starts on identical inputs, then leader election
-//! with one agent per node, dispersed and rooted.
+//! with one agent per node, dispersed and rooted, then rendezvous and MIS by
+//! agents.
 //!
 //! A refactor passes only if it changes no result and no metric. A change that
 //! is meant to alter behaviour regenerates the file in the same commit, with
@@ -147,6 +148,7 @@ fn sweep_csv() -> String {
         }
     }
     results.extend(rendezvous_rows());
+    results.extend(mis_rows());
     results_to_csv(&results)
 }
 
@@ -184,6 +186,36 @@ fn rendezvous_rows() -> Vec<ccm_experiments::RunResult> {
                         result.git_commit = "unknown";
                         results.push(result);
                     }
+                }
+            }
+        }
+    }
+    results
+}
+
+/// MIS by agents: one agent per node, all on node 0 (its rooted start).
+fn mis_rows() -> Vec<ccm_experiments::RunResult> {
+    let mut results = Vec::new();
+    for family in FAMILIES {
+        for port_assignment in PORTS {
+            for nodes in [12, 40] {
+                let base = RunRequest {
+                    algorithm: Algorithm::Mis,
+                    graph: GraphSpec::new(family.clone(), nodes),
+                    port_assignment,
+                    placement: PlacementSpec::SingleNode { node: NodeId(0) },
+                    agents: nodes,
+                    seed: 1,
+                    round_limit: None,
+                    scheduler: SchedulerModel::Synchronous,
+                    labels: Vec::new(),
+                    assumptions: ccm_core::ModelAssumptions::default(),
+                };
+                let spec = SweepSpec::new(base).with_seeds(vec![1, 2, 3]);
+                for result in run_sweep_parallel(&BuiltinRunner, &spec, 4) {
+                    let mut result = result.expect("every golden configuration runs");
+                    result.git_commit = "unknown";
+                    results.push(result);
                 }
             }
         }
