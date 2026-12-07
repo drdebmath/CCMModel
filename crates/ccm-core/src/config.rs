@@ -35,6 +35,10 @@ pub enum Algorithm {
     /// communication and 1-neighbourhood knowledge (Kshemkalyani, Molla and
     /// Sharma, ICDCS 2020): one new node is occupied every round.
     DynamicDisp,
+    /// Maximal independent set by agents, from a rooted start (Chand, Molla
+    /// and Sivasubramaniam, Section 4.1, Algorithm 2). Not a dispersion
+    /// algorithm: it also colours every agent black or grey.
+    Mis,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

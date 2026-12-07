@@ -37,6 +37,11 @@ Start here.
   tree, after Dessmark, Fraigniaud, Kowalski and Pelc, *Deterministic Rendezvous
   in Graphs*: the first algorithm here that is not a dispersion. The schedule,
   the decisions, the exact round limit, the memory count and two hand traces.
+- [mis.md](mis.md) — maximal independent set by agents from a rooted start,
+  after Chand, Molla and Sivasubramaniam, *Run for Cover: Dominating Set via
+  Mobile Agents*, Section 4.1: a DFS group settles one agent per node and each
+  settler turns black or grey. The time model, the decisions taken where the
+  paper leaves a choice, the memory table and the counters.
 - [behavior-spec.md](behavior-spec.md) — Drop-and-Freeze and Help-by-Scouts,
   as they behaved in the Python implementation the Rust ports preserve.
   **Archival**: it cites files this repository no longer contains.

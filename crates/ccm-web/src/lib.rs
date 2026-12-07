@@ -215,6 +215,18 @@ pub struct Frame {
     /// first arc is present, bit 1 its reverse arc. Empty means all present.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub present: Vec<u8>,
+    /// MIS: each agent's colour, `1` black, `0` grey, `-1` not yet decided.
+    /// Empty until the first one is decided.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub colours: Vec<i8>,
+    /// MIS: the walk's tree so far, one `(parent node, child node)` pair for
+    /// each node the group settled on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tree_edges: Vec<(u32, u32)>,
+    /// MIS: the settler scanning its neighbours in this frame, and the port it
+    /// is scanning through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan: Option<(u32, u16)>,
 }
 
 /// One probe the head concluded: the port, the rule that decided it, and the
@@ -257,7 +269,8 @@ pub struct ResultData {
     pub render_bytes: Vec<u8>,
     #[serde(rename = "groupBytes", default, skip_serializing)]
     pub group_bytes: Vec<u8>,
-    /// Leader election: each agent's leader, as an agent index; empty for the
+    /// Leader election: each agent's leader, as an agent index. MIS: each
+    /// agent's colour, `1` black, `0` grey, `-1` undecided. Empty for the
     /// dispersion algorithms and for a run stopped early.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<i32>,
@@ -390,6 +403,9 @@ struct Theme {
     safe: String,
     home: String,
     multiplicity: String,
+    /// MIS: the fill of a node whose agent is black, and of one that is grey.
+    mis_black: String,
+    mis_grey: String,
     lights: Vec<String>,
 }
 
@@ -427,6 +443,8 @@ impl Theme {
             safe: get("--e-safe"),
             home: get("--n-home"),
             multiplicity: get("--m-multiplicity"),
+            mis_black: get("--n-mis-black"),
+            mis_grey: get("--n-mis-grey"),
             lights: (1..=8).map(|n| get(&format!("--light-{n}"))).collect(),
         }
     }
@@ -963,6 +981,7 @@ fn algorithm_label(value: &str) -> &'static str {
         "rooted_async_random" => "RootedAsync (asynchronous)",
         "leader_election" => "Leader election",
         "rendezvous" => "Rendezvous",
+        "mis" => "MIS by agents",
         "random_walk" => "Random walk dispersion",
         "fault_tolerant" => "Crash-tolerant DFS dispersion",
         "dynamic" => "Dynamic-graph dispersion",
@@ -1025,7 +1044,7 @@ fn sync_rendezvous(document: &Document, rendezvous: bool) {
 fn needs_rooted_start(algorithm: &str) -> bool {
     matches!(
         algorithm,
-        "help" | "p1tree" | "rooted" | "rooted_async" | "fault_tolerant"
+        "help" | "p1tree" | "rooted" | "rooted_async" | "fault_tolerant" | "mis"
     )
 }
 
@@ -1085,8 +1104,8 @@ fn sync_placement(document: &Document, rooted_only: bool, election: bool) {
     sync_agent_count(document);
 }
 
-/// Leader election places one agent on every node and rendezvous runs two,
-/// so while either is chosen the Agents box shows that count and cannot be
+/// Leader election and MIS place one agent on every node and rendezvous runs
+/// two, so while any is chosen the Agents box shows that count and cannot be
 /// edited.
 fn sync_agent_count(document: &Document) {
     let (Some(agents), Some(nodes)) = (
@@ -1101,13 +1120,13 @@ fn sync_agent_count(document: &Document) {
     };
     let algorithm = select_value(document, "algorithm");
     match algorithm.as_str() {
-        "leader_election" => agents.set_value(&nodes.value()),
+        "leader_election" | "mis" => agents.set_value(&nodes.value()),
         "rendezvous" => agents.set_value("2"),
         _ => {}
     }
     agents.set_disabled(matches!(
         algorithm.as_str(),
-        "leader_election" | "rendezvous"
+        "leader_election" | "mis" | "rendezvous"
     ));
 }
 
@@ -1125,12 +1144,16 @@ fn read_config(document: &Document) -> Config {
     let algorithm = effective_algorithm(document);
     let algorithm_name = algorithm.clone();
     let rendezvous = algorithm == "rendezvous";
+    let mis = algorithm == "mis";
     let node_count = number(document, "nodes", 26, 1, 10_000);
     // Bounded like the node count, not by it: more agents than nodes is kept
     // so the run is refused with a message rather than quietly reset to 5.
     // Rendezvous always runs two agents.
     let agent_count = if rendezvous {
         2.min(node_count)
+    } else if mis {
+        // MIS puts one agent on every node.
+        node_count
     } else {
         number(document, "agents", 5.min(node_count), 1, 10_000)
     };
@@ -1250,6 +1273,10 @@ const PHASE_HELPERS_HOME: u8 = 10;
 /// Leader election: visiting agents step out to a neighbour, then come home.
 const PHASE_VISIT_OUT: u8 = 11;
 const PHASE_VISIT_BACK: u8 = 12;
+/// MIS: the settler that is colouring itself steps out to a neighbour, then
+/// comes home.
+const PHASE_SCAN_OUT: u8 = 13;
+const PHASE_SCAN_BACK: u8 = 14;
 
 /// Name of a phase code as `ccm-wasm` encodes it.
 fn phase_name(code: u8) -> &'static str {
@@ -1267,6 +1294,8 @@ fn phase_name(code: u8) -> &'static str {
         PHASE_HELPERS_HOME => "helpers home",
         PHASE_VISIT_OUT => "visit out",
         PHASE_VISIT_BACK => "visit back",
+        PHASE_SCAN_OUT => "scan out",
+        PHASE_SCAN_BACK => "scan back",
         _ => "unknown phase",
     }
 }
@@ -1517,6 +1546,122 @@ fn election_note(frame: &Frame, schedule: ElectionSchedule) -> String {
     parts.join(" \u{b7} ")
 }
 
+/// The most rounds MIS by agents can take on `graph` with the group at `root`:
+/// `8m - 2n + 2 - 2*deg(root)` (docs/mis.md; `ccm_algorithms::mis::round_bound`
+/// is the same number for the engine's graph).
+pub(crate) fn mis_round_bound(graph: &Graph, root: u32) -> u64 {
+    let n = graph.node_count as u64;
+    let m = (graph.edges.len() / 2) as u64;
+    let root_degree = node_degree(graph, root);
+    (8 * m + 2).saturating_sub(2 * n + 2 * root_degree)
+}
+
+/// How many edge ends sit on `node`.
+fn node_degree(graph: &Graph, node: u32) -> u64 {
+    graph.edges.iter().filter(|&&end| end == node).count() as u64
+}
+
+/// One note per playback frame for MIS by agents. All the frames of a round
+/// share a note: who settled, who is scanning which port of how many, who
+/// decided a colour, or where the group walked. Agents are named by their IDs,
+/// `index + 1`.
+pub fn mis_notes(frames: &[Frame], graph: &Graph) -> Vec<String> {
+    let mut notes = vec![String::new(); frames.len()];
+    let mut start = 0;
+    while start < frames.len() {
+        let step = frames[start].step;
+        let mut end = start;
+        while end + 1 < frames.len() && frames[end + 1].step == step {
+            end += 1;
+        }
+        let group = &frames[start..=end];
+        let before = start.checked_sub(1).map(|index| &frames[index]);
+        let last = &frames[end];
+        let phase = group.iter().find_map(|frame| frame.phase);
+        let mut parts = vec![match phase {
+            None | Some(PHASE_START) if step == 0 => "Start".to_owned(),
+            Some(code) => format!("Round {step} \u{b7} {}", phase_name(code)),
+            None => format!("Round {step}"),
+        }];
+        let was_home = |agent: usize| {
+            before
+                .and_then(|frame| frame.homes.get(agent))
+                .copied()
+                .unwrap_or(-1)
+        };
+        let mut settled = false;
+        for (agent, &home) in last.homes.iter().enumerate() {
+            if home >= 0 && was_home(agent) < 0 {
+                settled = true;
+                parts.push(format!("ID {} settles at node {home}", agent + 1));
+            }
+        }
+        let scan = group.iter().find_map(|frame| frame.scan);
+        if let Some((agent, port)) = scan {
+            let home = last.homes.get(agent as usize).copied().unwrap_or(-1);
+            let degree = u32::try_from(home).map_or(0, |home| node_degree(graph, home));
+            let direction = if phase == Some(PHASE_SCAN_BACK) {
+                "back"
+            } else {
+                "out"
+            };
+            parts.push(format!(
+                "ID {} scans port {port} (port {} of {degree}), {direction}",
+                agent + 1,
+                u64::from(port) + 1
+            ));
+        } else if !settled && phase == Some(PHASE_MOVEMENT) {
+            let walking: Vec<usize> = last
+                .statuses
+                .iter()
+                .enumerate()
+                .filter(|&(_, &status)| status == 1)
+                .map(|(agent, _)| agent)
+                .collect();
+            if let Some(&first) = walking.first() {
+                parts.push(format!(
+                    "the group of {} walks to node {}",
+                    walking.len(),
+                    last.positions[first]
+                ));
+            }
+        }
+        for (agent, &code) in last.colours.iter().enumerate() {
+            let known = before
+                .and_then(|frame| frame.colours.get(agent))
+                .copied()
+                .unwrap_or(-1);
+            if code >= 0 && known < 0 {
+                parts.push(format!(
+                    "ID {} turns {}",
+                    agent + 1,
+                    if code == 1 { "black" } else { "grey" }
+                ));
+            }
+        }
+        let note = parts.join(" \u{b7} ");
+        for slot in &mut notes[start..=end] {
+            slot.clone_from(&note);
+        }
+        start = end + 1;
+    }
+    notes
+}
+
+/// The sentence after an MIS run: how many agents are black and grey, or why
+/// there are no colours to show.
+fn mis_summary(outputs: &[i32]) -> String {
+    if outputs.is_empty() {
+        return "The run stopped before every agent had a colour; raise the round limit."
+            .to_owned();
+    }
+    let black = outputs.iter().filter(|&&colour| colour == 1).count();
+    format!(
+        "{black} black and {} grey: the black agents stand on a maximal independent set (Theorem 2).",
+        outputs.len() - black
+    )
+}
+
 /// The agent every agent output as its leader, if they all output the same one.
 fn elected_leader(outputs: &[i32]) -> Option<usize> {
     let (&leader, rest) = outputs.split_first()?;
@@ -1606,14 +1751,18 @@ fn set_agent_value(values: &mut [i32], agent: u32, value: u32) {
 
 #[cfg(test)]
 fn trace_frames(bytes: &[u8], starts: &[u32], result: &ResultData) -> Vec<Frame> {
-    read_trace(bytes, starts, result).0
+    read_trace(bytes, starts, result, false).0
 }
 
 /// Decodes the render trace into frames, and says whether every record was
 /// understood. A record this page does not know (from an engine newer than
 /// the page) ends decoding there; the caller must not pass that off as a
 /// complete playback.
-fn read_trace(bytes: &[u8], starts: &[u32], result: &ResultData) -> (Vec<Frame>, bool) {
+///
+/// `mis` says the run is MIS by agents, whose output events carry colours and
+/// whose tree-edge events are drawn; every other algorithm's frames are
+/// decoded as before.
+fn read_trace(bytes: &[u8], starts: &[u32], result: &ResultData, mis: bool) -> (Vec<Frame>, bool) {
     let initial = initial_frame(starts);
     if bytes.len() < 8 {
         return (vec![initial, final_frame(result)], true);
@@ -1708,6 +1857,19 @@ fn read_trace(bytes: &[u8], starts: &[u32], result: &ResultData) -> (Vec<Frame>,
                     let (Some(agent), Some(output_kind)) = (reader.u32(), reader.u8()) else {
                         break;
                     };
+                    // MIS output (kind 1): one byte, 1 black and 0 grey.
+                    if mis && output_kind == 1 {
+                        let Some(colour) = reader.u8() else {
+                            break;
+                        };
+                        if current.colours.is_empty() {
+                            current.colours = vec![-1; current.positions.len()];
+                        }
+                        if let Some(slot) = current.colours.get_mut(agent as usize) {
+                            *slot = i8::from(colour != 0);
+                        }
+                        continue;
+                    }
                     if output_kind != 0 {
                         understood = false;
                         break;
@@ -1740,6 +1902,19 @@ fn read_trace(bytes: &[u8], starts: &[u32], result: &ResultData) -> (Vec<Frame>,
                     set_agent_value(&mut current.minimums, agent, min);
                     continue;
                 }
+                // MIS: the walk's tree grows by one edge when a node is
+                // settled. It rides on the round's checkpoint frame.
+                if mis && event == 5 {
+                    let (Some(_parent), Some(_child), Some(parent_node), Some(child_node)) =
+                        (reader.u32(), reader.u32(), reader.u32(), reader.u32())
+                    else {
+                        break;
+                    };
+                    let _ = reader.optional(2);
+                    let _ = reader.optional(2);
+                    current.tree_edges.push((parent_node, child_node));
+                    continue;
+                }
                 let mut next = current.clone();
                 next.step = step;
                 next.meetings.clear();
@@ -1751,13 +1926,24 @@ fn read_trace(bytes: &[u8], starts: &[u32], result: &ResultData) -> (Vec<Frame>,
                     }
                     1 => {
                         let agent = reader.u32();
-                        let _ = reader.u32();
+                        let from = reader.u32();
                         let to = reader.u32();
-                        let _ = reader.u16();
+                        let out_port = reader.u16();
                         let _ = reader.optional(2);
                         if let (Some(a), Some(t)) = (agent, to) {
                             if (a as usize) < next.positions.len() {
                                 next.positions[a as usize] = t;
+                            }
+                        }
+                        // MIS: a settler away from home is scanning. On the
+                        // way out it leaves its home through the port it
+                        // scans; on the way back the port stays the same.
+                        if let (true, Some(a), Some(from), Some(port)) =
+                            (mis, agent, from, out_port)
+                        {
+                            let at_home = next.homes.get(a as usize) == Some(&(from as i32));
+                            if at_home {
+                                next.scan = Some((a, port));
                             }
                         }
                     }
@@ -1774,6 +1960,7 @@ fn read_trace(bytes: &[u8], starts: &[u32], result: &ResultData) -> (Vec<Frame>,
                         let _ = reader.u32();
                         let to = reader.u32();
                         let _ = reader.u16();
+                        next.scan = None;
                         if let Some(t) = to {
                             for id in ids {
                                 if (id as usize) < next.positions.len() {
@@ -1785,6 +1972,7 @@ fn read_trace(bytes: &[u8], starts: &[u32], result: &ResultData) -> (Vec<Frame>,
                     3 => {
                         let agent = reader.u32();
                         let node = reader.u32();
+                        next.scan = None;
                         if let (Some(a), Some(n)) = (agent, node) {
                             if (a as usize) < next.positions.len() {
                                 next.positions[a as usize] = n;
@@ -1860,6 +2048,9 @@ fn read_trace(bytes: &[u8], starts: &[u32], result: &ResultData) -> (Vec<Frame>,
                     roles: Vec::new(),
                     boards: Vec::new(),
                     present: Vec::new(),
+                    colours: std::mem::take(&mut current.colours),
+                    tree_edges: std::mem::take(&mut current.tree_edges),
+                    scan: current.scan,
                 };
                 frames.push(current.clone());
             }
@@ -1869,7 +2060,16 @@ fn read_trace(bytes: &[u8], starts: &[u32], result: &ResultData) -> (Vec<Frame>,
             }
         }
     }
-    let final_state = final_frame(result);
+    let mut final_state = final_frame(result);
+    if mis {
+        // The outputs are colours, not leaders; the tree is the last one seen.
+        final_state.minimums.clear();
+        final_state.leaders.clear();
+        final_state.colours = result.outputs.iter().map(|&c| c as i8).collect();
+        if let Some(last) = frames.last() {
+            final_state.tree_edges.clone_from(&last.tree_edges);
+        }
+    }
     if frames.last().map_or(true, |f| !same_frame(f, &final_state)) {
         frames.push(final_state);
     }
@@ -2065,6 +2265,10 @@ fn refresh_notes(app: &mut AppState) {
             rendezvous_view::notes(&app.frames, &config.labels, &data)
         }
         ("general", _, _, Some(groups)) => general::notes(&app.frames, groups),
+        ("mis", ..) => match app.graph.as_ref() {
+            Some(graph) => mis_notes(&app.frames, graph),
+            None => frame_notes(&app.frames, algorithm),
+        },
         ("leader_election", ..) => match election_schedule(app) {
             Some(schedule) => election_notes(&app.frames, schedule),
             None => frame_notes(&app.frames, algorithm),
@@ -2075,6 +2279,8 @@ fn refresh_notes(app: &mut AppState) {
         "generalLegend"
     } else if algorithm == "leader_election" {
         "electionLegend"
+    } else if algorithm == "mis" {
+        "misLegend"
     } else {
         "statusLegend"
     };
@@ -2103,7 +2309,12 @@ fn election_schedule(app: &AppState) -> Option<ElectionSchedule> {
 
 /// Shows the legend with id `shown` and hides the others.
 fn set_legend(document: &Document, shown: &str) {
-    for id in ["statusLegend", "generalLegend", "electionLegend"] {
+    for id in [
+        "statusLegend",
+        "generalLegend",
+        "electionLegend",
+        "misLegend",
+    ] {
         if let Some(legend) = document.get_element_by_id(id) {
             let _ = legend.class_list().toggle_with_force("hidden", id != shown);
         }
@@ -3033,9 +3244,36 @@ fn render(state: &Rc<RefCell<AppState>>) {
         .config
         .as_ref()
         .is_some_and(|config| config.algorithm == "leader_election");
+    let mis = app
+        .config
+        .as_ref()
+        .is_some_and(|config| config.algorithm == "mis");
     if election {
         draw_meetings(&context, frame, &points, &tokens);
     }
+    if mis {
+        draw_mis_tree(&context, frame, &points, &tokens);
+    }
+    // MIS: the fill of each node, from its settled agent's colour.
+    let mis_fills: Vec<Option<&str>> = if mis {
+        let mut fills = vec![None; points.len()];
+        for (agent, &home) in frame.homes.iter().enumerate() {
+            let fill = match frame.colours.get(agent) {
+                Some(1) => &tokens.mis_black,
+                Some(0) => &tokens.mis_grey,
+                _ => continue,
+            };
+            if let Some(slot) = usize::try_from(home)
+                .ok()
+                .and_then(|node| fills.get_mut(node))
+            {
+                *slot = Some(fill.as_str());
+            }
+        }
+        fills
+    } else {
+        Vec::new()
+    };
     if show_ports {
         let counts: Vec<usize> = by_node.iter().map(Vec::len).collect();
         context.set_font(PORT_FONT);
@@ -3132,9 +3370,15 @@ fn render(state: &Rc<RefCell<AppState>>) {
             );
         }
     }
-    for (point, &(weight, holder)) in points.iter().zip(&presence) {
-        context.set_fill_style_str(&empty_fill);
-        context.set_stroke_style_str(&tokens.border_strong);
+    for (node, (point, &(weight, holder))) in points.iter().zip(&presence).enumerate() {
+        let mis_fill = mis_fills.get(node).copied().flatten();
+        context.set_fill_style_str(mis_fill.unwrap_or(&empty_fill));
+        // A black node keeps a light edge, so it shows on a dark canvas.
+        context.set_stroke_style_str(if mis_fill.is_some() {
+            &tokens.text_2
+        } else {
+            &tokens.border_strong
+        });
         context.set_line_width(2.0);
         context.begin_path();
         let _ = context.arc(point.0, point.1, radius, 0.0, std::f64::consts::TAU);
@@ -3144,7 +3388,7 @@ fn render(state: &Rc<RefCell<AppState>>) {
             continue;
         };
         context.set_global_alpha(weight);
-        context.set_fill_style_str(&tokens.accent_weak);
+        context.set_fill_style_str(mis_fill.unwrap_or(&tokens.accent_weak));
         // A node whose agent has settled gets the safe ring; otherwise the
         // ring is the colour of the agent standing there.
         let settled = frame.statuses.get(agent) == Some(&0)
@@ -3306,6 +3550,16 @@ fn render(state: &Rc<RefCell<AppState>>) {
             scene::draw_bracket(&context, &members, &tokens);
         }
     }
+    // MIS: the settler that is scanning a neighbour stands out.
+    if mis {
+        for (agent, status) in frame.statuses.iter().enumerate() {
+            if *status == 2 {
+                if let Some(here) = at.get(agent).copied().flatten() {
+                    scene::draw_actor(&context, here, agent_radius, &tokens);
+                }
+            }
+        }
+    }
     // The four beats of a turn: who acts, look, decide, move.
     if let Some(step) = beat {
         let one_way = model.directed() && scene::oriented(&graph.family);
@@ -3375,6 +3629,29 @@ fn render(state: &Rc<RefCell<AppState>>) {
         &app.document,
         &tokens,
     );
+}
+
+/// MIS: the walk's tree so far, each edge a thick line in the grey of a grey
+/// node, under the nodes.
+fn draw_mis_tree(
+    context: &CanvasRenderingContext2d,
+    frame: &Frame,
+    points: &[(f64, f64)],
+    tokens: &Theme,
+) {
+    if frame.tree_edges.is_empty() {
+        return;
+    }
+    context.set_stroke_style_str(&tokens.mis_grey);
+    context.set_line_width(3.0);
+    context.begin_path();
+    for &(parent, child) in &frame.tree_edges {
+        if let (Some(from), Some(to)) = (points.get(parent as usize), points.get(child as usize)) {
+            context.move_to(from.0, from.1);
+            context.line_to(to.0, to.1);
+        }
+    }
+    context.stroke();
 }
 
 /// Above this many nodes the per-node labels would overlap, so only the
@@ -3794,7 +4071,11 @@ fn accept_result(state: &Rc<RefCell<AppState>>, result: ResultData) {
     let mut app = state.borrow_mut();
     let starts = app.starts.clone();
     let (frames, understood) = if result.walk_frames.is_empty() {
-        read_trace(&result.render_bytes, &starts, &result)
+        let mis = app
+            .config
+            .as_ref()
+            .is_some_and(|config| config.algorithm == "mis");
+        read_trace(&result.render_bytes, &starts, &result, mis)
     } else {
         (result.walk_frames.clone(), true)
     };
@@ -3827,6 +4108,7 @@ fn accept_result(state: &Rc<RefCell<AppState>>, result: ResultData) {
     let election = config
         .as_ref()
         .is_some_and(|c| c.algorithm == "leader_election");
+    let mis = config.as_ref().is_some_and(|c| c.algorithm == "mis");
     if let Some(c) = config {
         let elected = if election {
             elected_leader(&result.outputs)
@@ -3874,6 +4156,10 @@ fn accept_result(state: &Rc<RefCell<AppState>>, result: ResultData) {
         if election {
             message.push(' ');
             message.push_str(&election_summary(&result.outputs, &result.homes));
+        }
+        if mis {
+            message.push(' ');
+            message.push_str(&mis_summary(&result.outputs));
         }
         say(&app.document, &message, "");
     } else {
@@ -4425,6 +4711,16 @@ fn prepare(state: &Rc<RefCell<AppState>>, rooted: bool) -> Option<(Config, Graph
         config.round_limit = config
             .round_limit
             .max(general::round_limit(config.agent_count));
+    }
+    if config.algorithm == "mis" && !checked_setting("roundLimitChosen") {
+        // The walk and the scans take at most this many rounds from node 0,
+        // so a lower default would only cut the run short. A limit the user
+        // or a link chose is theirs and is used as given.
+        let bound = mis_round_bound(&graph, 0).min(1_000_000);
+        if config.round_limit < bound {
+            config.round_limit = bound;
+            set_value(&document, "roundLimit", &bound.to_string());
+        }
     }
     if election {
         // The schedule's length is fixed by n and Δ; a smaller limit could
@@ -5233,6 +5529,7 @@ fn status_names(algorithm: &str) -> [&'static str; 3] {
     match algorithm {
         "rooted" => ["settler (home)", "explorer", "helper"],
         "leader_election" => ["at home", "unsettled", "visiting"],
+        "mis" => ["at home", "unsettled", "scanning"],
         "random_walk" | "fault_tolerant" | "dynamic" => ["settled", "walking", "waiting"],
         _ => ["settled", "unsettled", "waiting"],
     }
@@ -6238,7 +6535,7 @@ mod tests {
             visible_ids: Vec::new(),
             walk_frames: Vec::new(),
         };
-        let (frames, understood) = read_trace(&result.render_bytes, &[0], &result);
+        let (frames, understood) = read_trace(&result.render_bytes, &[0], &result, false);
         assert!(!understood);
         assert_eq!(frames.len(), 2);
     }
@@ -6347,10 +6644,106 @@ mod tests {
         (bytes, result)
     }
 
+    /// MIS's stream for a path 0-1-2 cut short: the root is black at once,
+    /// a tree edge is added to node 1, and ID 2 scans port 0 (the test's homes are the
+    /// positions, so node 0 has one port).
+    fn mis_stream() -> (Vec<u8>, ResultData) {
+        let mut stream = Stream::new();
+        stream.phase(0, PHASE_START);
+        // Output kind 1: agent 0 is black.
+        stream.event(0, 8, &[0]);
+        stream.bytes.extend([1, 1]);
+        stream.checkpoint(0, &[0, 0, 0]);
+        stream.phase(1, PHASE_MOVEMENT);
+        stream.event(1, 5, &[0, 1, 0, 1]);
+        stream.bytes.extend([1, 0, 0, 1, 0, 0]);
+        stream.checkpoint(1, &[0, 1, 0]);
+        stream.phase(2, PHASE_SCAN_OUT);
+        // Agent 1 steps from its home, node 1, to node 0 through port 0.
+        stream.event(2, 1, &[1, 1, 0]);
+        stream.bytes.extend([0, 0, 1, 0, 0]);
+        stream.checkpoint(2, &[0, 0, 0]);
+        let bytes = stream.finish();
+        let result = ResultData {
+            positions: vec![0, 0, 0],
+            statuses: vec![0; 3],
+            homes: vec![0, 0, 0],
+            termination_code: 1,
+            rounds: 2,
+            moves: 2,
+            probes: 1,
+            render_record_count: 0,
+            render_truncated: false,
+            render_bytes: bytes.clone(),
+            group_bytes: Vec::new(),
+            outputs: Vec::new(),
+            rendezvous: None,
+            visible_ids: Vec::new(),
+            walk_frames: Vec::new(),
+        };
+        (bytes, result)
+    }
+
+    #[test]
+    fn an_mis_trace_carries_colours_tree_edges_and_the_scanner() {
+        let (bytes, result) = mis_stream();
+        let (frames, understood) = read_trace(&bytes, &[0, 0, 0], &result, true);
+        assert!(understood);
+        let at = |step: u64| frames.iter().rev().find(|f| f.step == step).unwrap();
+        assert_eq!(at(0).colours, vec![1, -1, -1]);
+        assert!(at(0).tree_edges.is_empty());
+        assert_eq!(at(1).tree_edges, vec![(0, 1)]);
+        assert_eq!(at(2).tree_edges, vec![(0, 1)]);
+        assert_eq!(at(2).scan, Some((1, 0)));
+        // Without the MIS flag the colour output is not understood, and the
+        // tree edge changes nothing (RootedDisp's playback is as it was).
+        assert!(!read_trace(&bytes, &[0, 0, 0], &result, false).1);
+        let graph = make_graph_params("path", 3, 3, 2, 0, 1);
+        let notes = mis_notes(&frames, &graph);
+        let note = |step: u64| {
+            let index = frames.iter().rposition(|f| f.step == step).unwrap();
+            notes[index].clone()
+        };
+        assert!(note(0).contains("ID 1 turns black"), "{}", note(0));
+        // Frames with the homes a real run has: -1 until an agent settles.
+        let walking = Frame {
+            positions: vec![0, 0],
+            statuses: vec![1, 1],
+            homes: vec![-1, -1],
+            ..Frame::default()
+        };
+        let settled = Frame {
+            step: 1,
+            positions: vec![1, 0],
+            statuses: vec![0, 1],
+            homes: vec![1, -1],
+            phase: Some(PHASE_MOVEMENT),
+            ..Frame::default()
+        };
+        let notes = mis_notes(&[walking, settled], &graph);
+        assert_eq!(
+            notes[1],
+            "Round 1 \u{b7} movement \u{b7} ID 1 settles at node 1"
+        );
+        assert!(
+            note(2).contains("ID 2 scans port 0 (port 1 of 1), out"),
+            "{}",
+            note(2)
+        );
+    }
+
+    #[test]
+    fn the_mis_round_bound_is_the_formula_of_the_module() {
+        // A path of n nodes from an end: 8(n-1) - 2n + 2 - 2.
+        let graph = make_graph_params("path", 5, 3, 2, 0, 1);
+        assert_eq!(mis_round_bound(&graph, 0), 8 * 4 - 10 + 2 - 2);
+        assert_eq!(mis_round_bound(&graph, 2), 8 * 4 - 10 + 2 - 4);
+    }
+
     #[test]
     fn a_leader_election_trace_carries_meetings_minimums_and_the_leader() {
         let (bytes, result) = election_stream();
-        let (frames, understood) = read_trace(&bytes, &[2, 1, 0], &result);
+        let (frames, understood) = read_trace(&bytes, &[2, 1, 0], &result, false);
         assert!(understood);
         let at = |step: u64| {
             frames

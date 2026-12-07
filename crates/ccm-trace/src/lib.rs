@@ -28,6 +28,11 @@ pub enum Phase {
     VisitOut,
     /// Leader election: the visitors take their messages and come back home.
     VisitBack,
+    /// MIS: the agent that just settled leaves its node through one port to
+    /// look at a neighbour.
+    ScanOut,
+    /// MIS: the scanning agent returns to the node it settled on.
+    ScanBack,
     Other,
 }
 

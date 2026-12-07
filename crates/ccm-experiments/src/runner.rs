@@ -185,6 +185,7 @@ impl SimulationRunner for BuiltinRunner {
                 let (termination, metrics, outputs) = run_leader_election(prepared, limit)?;
                 (termination, metrics, outputs, None)
             }
+            Algorithm::Mis => run_mis(prepared, limit)?,
         };
         let mut row = result_row(prepared, termination, metrics, outputs);
         if let Some(finish) = finish {
@@ -295,6 +296,10 @@ fn request_round_limit(prepared: &PreparedRun) -> u64 {
     let request = &prepared.request;
     if request.algorithm == Algorithm::LeaderElection {
         leader_election_round_limit(prepared)
+    } else if request.algorithm == Algorithm::Mis {
+        // Exactly the bound the paper's analysis gives, for the run's root.
+        let root = prepared.starts.first().copied().unwrap_or(NodeId(0));
+        ccm_algorithms::mis::round_bound(&prepared.graph, root)
     } else if request.algorithm == Algorithm::RandomWalkDisp {
         ccm_algorithms::random_walk_disp::default_round_limit(prepared.graph.node_count())
     } else if request.algorithm == Algorithm::FaultTolerantDisp {
@@ -365,6 +370,41 @@ fn rooted_finish(result: &ccm_algorithms::rooted_disp::RootedResult) -> Finish {
             .agents
             .iter()
             .filter(|agent| !matches!(agent.role, RootedRole::Explorer))
+            .count(),
+    }
+}
+
+/// MIS by agents' run: each agent's colour, and where the agents ended.
+fn run_mis(prepared: &PreparedRun, limit: u64) -> Result<MisRun, RunError> {
+    let (result, metrics, _) = ccm_algorithms::mis::simulate(
+        &prepared.graph,
+        &prepared.starts,
+        limit,
+        ComplexityMetrics::default(),
+        NoTrace,
+    )
+    .map_err(|error| RunError::Message(error.to_string()))?;
+    let finish = mis_finish(&result);
+    let outputs = result.outputs();
+    Ok((result.termination, metrics, outputs, Some(finish)))
+}
+
+/// A finished run: how it ended, its metrics, each agent's output and where the
+/// agents stand.
+type MisRun = (
+    Termination,
+    ComplexityMetrics,
+    Option<Vec<AgentOutput>>,
+    Option<Finish>,
+);
+
+fn mis_finish(result: &ccm_algorithms::mis::MisResult) -> Finish {
+    Finish {
+        positions: result.agents.iter().map(|agent| agent.node).collect(),
+        settled: result
+            .agents
+            .iter()
+            .filter(|agent| agent.memory.settled)
             .count(),
     }
 }
@@ -638,6 +678,7 @@ pub const fn requires_rooted_start(algorithm: Algorithm) -> bool {
             | Algorithm::RootedAsync
             | Algorithm::RootedDisp
             | Algorithm::FaultTolerantDisp
+            | Algorithm::Mis
     )
 }
 
@@ -652,6 +693,23 @@ pub const fn requires_rooted_start(algorithm: Algorithm) -> bool {
 pub fn check_placement(prepared: &PreparedRun) -> Result<(), RunError> {
     let algorithm = prepared.request.algorithm;
     let rooted = prepared.starts.windows(2).all(|pair| pair[0] == pair[1]);
+    if algorithm == Algorithm::Mis {
+        // The module's own messages, so that native and WASM runs read alike.
+        use ccm_algorithms::mis::MisError;
+        let nodes = prepared.graph.node_count();
+        if prepared.starts.len() != nodes {
+            return Err(RunError::Message(
+                MisError::AgentCountMismatch {
+                    agents: prepared.starts.len(),
+                    nodes,
+                }
+                .to_string(),
+            ));
+        }
+        if !rooted {
+            return Err(RunError::Message(MisError::NonRootedStart.to_string()));
+        }
+    }
     if requires_rooted_start(algorithm) && !rooted {
         return Err(RunError::RequiresRootedStart {
             algorithm,
@@ -737,6 +795,7 @@ pub fn algorithm_label(algorithm: Algorithm) -> &'static str {
         Algorithm::RandomWalkDisp => "random_walk_disp",
         Algorithm::FaultTolerantDisp => "fault_tolerant_disp",
         Algorithm::DynamicDisp => "dynamic_disp",
+        Algorithm::Mis => "mis",
     }
 }
 
@@ -778,7 +837,8 @@ pub fn algorithm_kind(algorithm: Algorithm) -> &'static str {
         | Algorithm::LeaderElection
         | Algorithm::Rendezvous
         | Algorithm::FaultTolerantDisp
-        | Algorithm::DynamicDisp => "paper",
+        | Algorithm::DynamicDisp
+        | Algorithm::Mis => "paper",
         Algorithm::RandomWalkDisp => "reference",
     }
 }
