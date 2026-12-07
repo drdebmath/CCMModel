@@ -16,6 +16,17 @@
   <link rel="stylesheet" href="web/kit/tokens.css">
   <link rel="stylesheet" href="web/kit/chrome.css">
   <link rel="stylesheet" href="web/ccm.css">
+  <!-- preload:start (written by scripts/preload.mjs; do not edit) -->
+  <script>globalThis.wasmBuild = fetch("wasm/web/manifest.json", { cache: "no-store" }).then((r) => (r.ok ? r.json() : {})).then((j) => j?.["buildId"] || null).catch(() => null);</script>
+  <link rel="modulepreload" href="web/kit/icons.js">
+  <link rel="modulepreload" href="web/kit/settings-kit.js">
+  <link rel="modulepreload" href="web/kit/shell.js">
+  <link rel="modulepreload" href="web/kit/link-kit.js">
+  <link rel="modulepreload" href="web/settings.js">
+  <link rel="modulepreload" href="main.js?v=a8500f5c5c1f4565">
+  <link rel="modulepreload" href="wasm/web/ccm_web.js?v=a8500f5c5c1f4565">
+  <link rel="preload" href="wasm/web/ccm_web_bg.wasm?v=a8500f5c5c1f4565" as="fetch" crossorigin>
+  <!-- preload:end -->
 </head>
 <body>
   <div id="stage"><canvas id="canvas" aria-label="Network view: nodes, edges and agents" tabindex="0"></canvas></div>
@@ -174,9 +185,15 @@
     const engine = document.getElementById('engineState');
     const message = document.getElementById('message');
     try {
-      const response = await fetch('./wasm/web/manifest.json', { cache: 'no-store' });
-      if (!response.ok) throw new Error(`manifest returned ${response.status}`);
-      const { buildId } = await response.json();
+      // The head (scripts/preload.mjs) asked for the current build id at once and preloads the package
+      // under the id it was written for. Only the fresh answer is trusted, so a stale cached page cannot
+      // pair new glue with an old cached core. Without the block, or if it failed, fetch the manifest here.
+      let buildId = await globalThis.wasmBuild;
+      if (!buildId) {
+        const response = await fetch('./wasm/web/manifest.json', { cache: 'no-store' });
+        if (!response.ok) throw new Error(`manifest returned ${response.status}`);
+        ({ buildId } = await response.json());
+      }
       if (!buildId) throw new Error('manifest has no build id');
       await import(`./main.js?v=${encodeURIComponent(buildId)}`);
     } catch (error) {

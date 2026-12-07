@@ -29,3 +29,11 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
+
+# Browser packages (scripts/build-wasm.sh): whole-program LTO in one codegen unit, about 15% smaller
+# and as fast as the release profile. opt-level "s" saved another 10% but ran general-disp and
+# drop-and-freeze 2.5-3x slower (3 Dec 2026). Native binaries keep the release profile.
+[profile.wasm]
+inherits = "release"
+lto = true
+codegen-units = 1
