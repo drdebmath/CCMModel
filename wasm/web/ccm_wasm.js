@@ -68,7 +68,7 @@ function takeFromExternrefTable0(idx) {
 }
 /**
  * Algorithm selector shared by native and browser callers.
- * @enum {0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8}
+ * @enum {0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}
  */
 export const AlgorithmSelector = Object.freeze({
     HelpByScouts: 0, "0": "HelpByScouts",
@@ -99,6 +99,11 @@ export const AlgorithmSelector = Object.freeze({
      * [`WasmSimulation::set_labels`].
      */
     Rendezvous: 8, "8": "Rendezvous",
+    /**
+     * Maximal independent set by agents, from a rooted start with one agent
+     * per node.
+     */
+    Mis: 9, "9": "Mis",
 });
 /**
  * Trace policy. `Bounded` uses the supplied record and sampling limits.
