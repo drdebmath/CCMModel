@@ -11,8 +11,10 @@ mobile-agent dispersion algorithms:
 - GeneralDisp, the general HEO-DFS of Sudo et al. with the Zombie method, for
   agents starting on any nodes.
 
-and one algorithm beyond dispersion: rendezvous of two labelled agents in a
-tree, after Dessmark et al. (see [docs/rendezvous.md](docs/rendezvous.md)).
+and two algorithms beyond dispersion: rendezvous of two labelled agents in a
+tree, after Dessmark et al. (see [docs/rendezvous.md](docs/rendezvous.md)), and
+a maximal independent set by agents from a rooted start, after Chand, Molla and
+Sivasubramaniam (see [docs/mis.md](docs/mis.md)).
 
 Native experiments and browser playback execute the same authoritative
 Rust algorithms. The repository is Rust end to end: simulation core, native
@@ -199,7 +201,8 @@ tree; it is retained as the record of why the migration was undertaken.
   [docs/rooted-disp.md](docs/rooted-disp.md)), `general_disp` (GeneralDisp,
   from Sudo et al.; see [docs/general-disp.md](docs/general-disp.md)) and
   `rendezvous` (two agents meeting in a tree, from Dessmark et al.; see
-  [docs/rendezvous.md](docs/rendezvous.md)). Their tests live in
+  [docs/rendezvous.md](docs/rendezvous.md)) and `mis` (a maximal independent
+  set by agents, from Chand et al.; see [docs/mis.md](docs/mis.md)). Their tests live in
   `ccm-experiments/tests`.
 
 All documentation is indexed in [docs/README.md](docs/README.md). For how each

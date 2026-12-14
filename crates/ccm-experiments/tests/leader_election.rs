@@ -154,7 +154,9 @@ fn assert_elected(result: &ElectionResult, case: &str) {
         .collect();
     assert_eq!(leaders, vec![0], "{case}: the leader is ID 1 alone");
     for (index, output) in outputs.iter().enumerate() {
-        let AgentOutput::Leader { leader, .. } = output;
+        let AgentOutput::Leader { leader, .. } = output else {
+            panic!("{case}: leader election outputs a leader");
+        };
         assert_eq!(
             *leader,
             AgentId(0),

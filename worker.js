@@ -47,6 +47,7 @@ function algorithmSelector(name) {
     case 'rooted_async_random': return wasm.AlgorithmSelector.RootedAsyncRandom;
     case 'leader_election': return wasm.AlgorithmSelector.LeaderElection;
     case 'rendezvous': return wasm.AlgorithmSelector.Rendezvous;
+    case 'mis': return wasm.AlgorithmSelector.Mis;
     default: return wasm.AlgorithmSelector.DropAndFreeze;
   }
 }
@@ -179,7 +180,7 @@ function runOne(name, data) {
         roundBound: Number(output.round_bound()),
         memoryBits: Number(output.memory_bits()),
         groupBytes: output.group_bytes(),
-        // Leader election: each agent's leader; empty for dispersion.
+        // Leader election: each agent's leader. MIS: each agent's colour (1 black, 0 grey, -1 undecided). Empty for dispersion.
         outputs: output.outputs(),
       };
     } finally {

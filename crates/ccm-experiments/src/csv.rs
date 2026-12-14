@@ -1,6 +1,7 @@
 use crate::runner::{
     algorithm_kind, algorithm_label, scheduler_label, termination_label, time_unit, RunResult,
 };
+use ccm_core::{AgentOutput, Algorithm, MisColour};
 
 /// Stable tabular schema: exactly one row per independent simulation trial.
 pub const CSV_HEADER: &str = "algorithm,algorithm_version,git_commit,graph_model,port_assignment,placement,nodes,edges,agents,seed,starts,completed,termination,rounds,macro_rounds,probe_rounds,movement_rounds,agent_moves,edge_traversals,port_probes,probe_out_traversals,probe_back_traversals,settlements,backtracks,group_moves,maximum_group_size,maximum_simultaneously_unsettled,maximum_tree_depth,peak_owned_nodes,scout_operations,vacates,chase_operations,follow_operations,retraces,peak_logical_memory_words,algorithm_kind,scheduler,time_unit,labels,memory_bits_per_agent\n";
@@ -235,6 +236,32 @@ pub fn results_to_json(results: &[RunResult]) -> String {
             Some(bits) => output.push_str(&bits.to_string()),
             None => output.push_str("null"),
         }
+        // MIS only: each agent's colour in agent-ID order. Written for no other
+        // algorithm, so their JSON is unchanged.
+        if result.algorithm == Algorithm::Mis {
+            output.push_str(",\"mis_colours\":");
+            match &result.outputs {
+                Some(outputs) => {
+                    output.push('[');
+                    for (i, agent_output) in outputs.iter().enumerate() {
+                        if i != 0 {
+                            output.push(',');
+                        }
+                        output.push_str(match agent_output {
+                            AgentOutput::Mis {
+                                colour: MisColour::Black,
+                            } => "\"black\"",
+                            AgentOutput::Mis {
+                                colour: MisColour::Grey,
+                            } => "\"grey\"",
+                            AgentOutput::Leader { .. } => "null",
+                        });
+                    }
+                    output.push(']');
+                }
+                None => output.push_str("null"),
+            }
+        }
         output.push('}');
     }
     output.push_str("]\n");
@@ -382,6 +409,7 @@ mod tests {
             (Algorithm::RandomWalkDisp, "reference"),
             (Algorithm::FaultTolerantDisp, "paper"),
             (Algorithm::DynamicDisp, "paper"),
+            (Algorithm::Mis, "paper"),
         ] {
             assert_eq!(
                 cell(&result(algorithm), "algorithm_kind"),

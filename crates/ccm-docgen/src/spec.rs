@@ -2097,6 +2097,231 @@ pub static CHARTS: &[Chart] = &[
             e("limit", "round", Some("no: next round"), Outer(1)),
         ],
     },
+    // ------------------------------------------------------------------- MIS
+    Chart {
+        id: "mis",
+        title: "MIS by agents",
+        short: "A DFS group settles one agent per node; each settler turns black or grey",
+        crate_name: "ccm-algorithms",
+        source: "crates/ccm-algorithms/src/mis.rs",
+        intro: &[
+            "Maximal independent set by agents from a rooted start, from Chand, Molla and \
+             Sivasubramaniam, *Run for Cover: Dominating Set via Mobile Agents*, Section 4.1 \
+             (Algorithm 2, Theorem 2) on the DFS Traversal Protocol of Section 3.1. Not a \
+             dispersion: it also colours the agents, and the black ones stand on a maximal \
+             independent set. There are `n` agents on a connected graph of `n` nodes, all on one \
+             node. [mis.md](mis.md) has the time model, the decisions taken where the paper \
+             leaves a choice and the counters.",
+            "The group walks the graph depth-first, taking ports in cyclic order. On an empty \
+             node the smallest ID in the group settles. If the node it just left holds a black \
+             agent, the settler turns grey at once. Otherwise it visits every neighbour alone, \
+             out and back, two rounds per port, while the group waits, and turns black if none \
+             of them holds a black agent, else grey. The root's agent is black from the start.",
+        ],
+        notes: &[
+            "The group carries one bit, the colour of the settled agent at the node it left, so \
+             a parent's colour costs no round. A scan visits every port, the parent's included, \
+             with no early stop.",
+            "Arriving forward on a settled node, the group goes straight back through the port \
+             it came by (a bounce, counted as a backtrack). Settling takes no round.",
+            "The run ends in the round the last colour is fixed. The round limit is checked \
+             before every round, and `round_bound` is `8m − 2n + 2 − 2·δ(root)`; the paper's \
+             Lemma 1 text says `4m + 2n − 2` for the walk, which does not add its own terms.",
+            "Refused before the first round: no agents, a number of agents other than `n`, a start \
+             outside the graph, agents on more than one node, and a graph that is not connected.",
+        ],
+        lanes: Lanes::Rows(&[
+            ("Start", 0.0, 2.0),
+            ("The walk", 3.0, 5.0),
+            ("Colour", 6.0, 8.0),
+            ("Stop?", 9.0, 9.0),
+        ]),
+        nodes: &[
+            node(
+                "start",
+                "Run MIS by agents",
+                "simulate()",
+                (0.0, 0.0),
+                Entry,
+                Some("simulate"),
+                "Takes the graph, the start nodes and the round limit.",
+            ),
+            node(
+                "check",
+                "n agents on one node, graph connected?",
+                "connected()",
+                (0.0, 1.0),
+                Step,
+                Some("connected"),
+                "Refuses anything outside the model before the first round. The connectivity \
+                 check is on the input only: no agent uses it.",
+            ),
+            node(
+                "root",
+                "Smallest ID settles at the root, black",
+                "Simulation::run()",
+                (0.0, 2.0),
+                Step,
+                Some("run"),
+                "Algorithm 2: the root's agent is black at once, with no scan and no round.",
+            ),
+            node(
+                "walk",
+                "Group leaves by the next port",
+                "walk()",
+                (0.0, 3.0),
+                Step,
+                Some("walk"),
+                "Section 3.1 with cyclic ports: the next port is `(p + 1) mod δ`, `p` the port \
+                 last used there. At the root it starts at port 0. When the next port is the \
+                 settler's parent port, the group backtracks through it.",
+            ),
+            node(
+                "move",
+                "One synchronous round: the whole group crosses",
+                "move_group()",
+                (-1.7, 3.0),
+                Aside,
+                Some("move_group"),
+                "Commits the group's move through `apply_move_intents`, one round.",
+            ),
+            node(
+                "limit",
+                "Round limit reached?",
+                "check_limit()",
+                (1.7, 3.0),
+                Aside,
+                Some("check_limit"),
+                "Checked before every round, the group's and the scanner's.",
+            ),
+            node(
+                "stopped",
+                "Stopped",
+                "RoundLimitReached",
+                (3.2, 3.0),
+                Terminal,
+                None,
+                "Returns the state so far, with no outputs.",
+            ),
+            node(
+                "arrive",
+                "Node empty?",
+                "walk()",
+                (0.0, 4.0),
+                Decision,
+                Some("walk"),
+                "An empty node, reached forward, gets a settler. A settled node either sends the \
+                 group straight back or, on a backtrack, hands it the next port.",
+            ),
+            node(
+                "bounce",
+                "Settled node: turn back or take its next port",
+                "walk()",
+                (1.7, 4.0),
+                Step,
+                Some("walk"),
+                "Forward arrival: exit through the entry port (a bounce). Backtrack arrival: the \
+                 settler's `child` is advanced and the group resumes.",
+            ),
+            node(
+                "settle",
+                "Smallest ID of the group settles",
+                "settle()",
+                (0.0, 5.0),
+                Step,
+                Some("settle"),
+                "Local computation, no round. The settler keeps the entry port as its `parent`.",
+            ),
+            node(
+                "pblack",
+                "Parent black?",
+                "walk()",
+                (0.0, 6.0),
+                Decision,
+                Some("walk"),
+                "Read from the one bit the group carries: the colour of the settler at the node \
+                 it just left.",
+            ),
+            node(
+                "grey",
+                "Grey at once",
+                "fix_colour()",
+                (-1.7, 6.0),
+                Step,
+                Some("fix_colour"),
+                "Algorithm 2, lines 9-10. The colour is announced as the agent's output.",
+            ),
+            node(
+                "scan",
+                "Scan every port, out and back",
+                "scan()",
+                (0.0, 7.0),
+                Step,
+                Some("scan"),
+                "Algorithm 2, lines 11-12: the settler alone visits ports `0 … δ − 1`, two rounds \
+                 each, `2δ` in all, while the group waits.",
+            ),
+            node(
+                "round",
+                "One scan round: only the scanner moves",
+                "scan_round()",
+                (-1.7, 7.0),
+                Aside,
+                Some("scan_round"),
+                "Commits the scanner's move, one round: out through the port, then back by the \
+                 port it arrived by.",
+            ),
+            node(
+                "colour",
+                "Black if no neighbour is black, else grey",
+                "fix_colour()",
+                (0.0, 8.0),
+                Step,
+                Some("fix_colour"),
+                "Fixed in the round the scanner is home. An empty neighbour counts as not black.",
+            ),
+            node(
+                "done",
+                "All n agents coloured?",
+                "walk()",
+                (0.0, 9.0),
+                Decision,
+                Some("walk"),
+                "The run ends in the round the last colour is fixed.",
+            ),
+            node(
+                "completed",
+                "Completed",
+                "validate_final()",
+                (-1.7, 9.0),
+                Terminal,
+                Some("validate_final"),
+                "Checks that every agent is settled at home with a colour and that the parents \
+                 form the walk's tree. The black agents are a maximal independent set.",
+            ),
+        ],
+        edges: &[
+            e("start", "check", None, Auto),
+            e("check", "root", None, Auto),
+            e("root", "walk", None, Auto),
+            aside("walk", "move", Some("each crossing")),
+            aside("walk", "limit", Some("before every round")),
+            e("limit", "stopped", Some("yes"), Auto),
+            e("walk", "arrive", None, Auto),
+            e("arrive", "settle", Some("yes"), Auto),
+            e("arrive", "bounce", Some("no"), Auto),
+            e("bounce", "walk", Some("next port"), Around(2)),
+            e("settle", "pblack", None, Auto),
+            e("pblack", "grey", Some("yes"), Auto),
+            e("pblack", "scan", Some("no"), Auto),
+            aside("scan", "round", Some("2 per port")),
+            e("scan", "colour", None, Auto),
+            e("grey", "done", None, Around(-2)),
+            e("colour", "done", None, Auto),
+            e("done", "completed", Some("yes"), Auto),
+            e("done", "walk", Some("no: next port"), Outer(1)),
+        ],
+    },
     // ------------------------------------------------------ Fault-tolerant DFS
     Chart {
         id: "fault-tolerant",

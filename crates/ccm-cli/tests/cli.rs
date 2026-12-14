@@ -407,6 +407,114 @@ fn leader_election_refuses_starts_it_is_not_defined_for() {
 }
 
 #[test]
+fn a_mis_sweep_completes_within_the_paper_bound_on_every_family() {
+    for graph in [
+        "path",
+        "cycle",
+        "star",
+        "complete",
+        "tree:3",
+        "grid:4",
+        "random-connected:9",
+        "random-tree",
+    ] {
+        for (ports, size) in [
+            ("canonical", "12"),
+            ("random", "16"),
+            ("adversarial", "12"),
+            ("canonical", "16"),
+        ] {
+            let output = ccm(&[
+                "sweep",
+                "--algorithm",
+                "mis",
+                "--graph",
+                graph,
+                "--nodes",
+                size,
+                "--agents",
+                size,
+                "--seeds",
+                "1,2,3",
+                "--ports",
+                ports,
+                "--placement",
+                "single",
+                "--workers",
+                "2",
+            ]);
+            let table = rows(&output);
+            assert!(!table.is_empty(), "{graph} {ports}");
+            for row in &table {
+                let case = format!("{graph} {ports}");
+                assert_eq!(field(row, "algorithm"), "mis", "{case}");
+                assert_eq!(field(row, "algorithm_kind"), "paper", "{case}");
+                assert_eq!(field(row, "termination"), "completed", "{case}");
+                assert_eq!(field(row, "settlements"), field(row, "nodes"), "{case}");
+                let n: u64 = field(row, "nodes").parse().unwrap();
+                let m: u64 = field(row, "edges").parse().unwrap();
+                let rounds: u64 = field(row, "rounds").parse().unwrap();
+                assert!(rounds <= 8 * m + 2 - 2 * n, "{case}: {rounds} rounds");
+                let movement: u64 = field(row, "movement_rounds").parse().unwrap();
+                let probe: u64 = field(row, "probe_rounds").parse().unwrap();
+                assert_eq!(rounds, movement + probe, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn mis_json_carries_one_colour_per_agent_and_the_root_is_black() {
+    let output = ccm(&[
+        "run",
+        "--algorithm",
+        "mis",
+        "--graph",
+        "path",
+        "--nodes",
+        "5",
+        "--agents",
+        "5",
+        "--placement",
+        "single:0",
+        "--json",
+    ]);
+    assert!(output.status.success());
+    let json = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        json.contains(r#""mis_colours":["black","grey","black","grey","black"]"#),
+        "{json}"
+    );
+    assert!(json.contains(r#""final_positions":[0,1,2,3,4]"#), "{json}");
+}
+
+#[test]
+fn mis_refuses_starts_and_counts_it_is_not_defined_for() {
+    for (agents, placement, message) in [
+        ("8", "dispersed", "needs a rooted start"),
+        ("8", "clustered:0,7", "needs a rooted start"),
+        ("4", "single", "needs one agent per node"),
+    ] {
+        let output = ccm(&[
+            "run",
+            "--algorithm",
+            "mis",
+            "--graph",
+            "path",
+            "--nodes",
+            "8",
+            "--agents",
+            agents,
+            "--placement",
+            placement,
+        ]);
+        assert!(!output.status.success(), "{placement}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(message), "{placement}: {error}");
+    }
+}
+
+#[test]
 fn transitions_is_only_for_general_disp() {
     let output = ccm(&[
         "transitions",

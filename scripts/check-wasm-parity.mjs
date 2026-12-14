@@ -83,7 +83,15 @@ const CASES = [
   { name: "dynamic-disp scattered", algorithm: "dynamic-disp", graph: "random-connected:7", nodes: 18, agents: 14, placement: "clustered:0,6,12", model: DYNAMIC({ dynamics: "1-interval" }) },
   { name: "dynamic-disp grid", algorithm: "dynamic-disp", graph: "grid:4", nodes: 16, agents: 13, placement: "uniform:3", model: DYNAMIC({ dynamics: "1-interval" }) },
 
+  // MIS by agents (Chand, Molla and Sivasubramaniam, Section 4.1): one agent per node, all on one node.
+  { name: "mis path", algorithm: "mis", graph: "path", nodes: 12, agents: 12, placement: "single" },
+  { name: "mis grid", algorithm: "mis", graph: "grid:4", nodes: 16, agents: 16, placement: "single" },
+  { name: "mis random", algorithm: "mis", graph: "random-connected:9", nodes: 20, agents: 20, placement: "single" },
+  { name: "mis tree", algorithm: "mis", graph: "tree:3", nodes: 13, agents: 13, placement: "single" },
+  { name: "mis complete", algorithm: "mis", graph: "complete", nodes: 8, agents: 8, placement: "single" },
+
   // Refusals: both builds must refuse the same preconditions.
+  { name: "refusal: mis with fewer agents than nodes", algorithm: "mis", graph: "path", nodes: 12, agents: 5, placement: "single", refused: "needs one agent per node" },
   { name: "refusal: fault-tolerant under byzantine", algorithm: "fault-tolerant-disp", graph: "cycle", nodes: 8, agents: 4, placement: "single", model: { faults: "weak-byzantine", faultCount: 1 }, refused: "crash faults only" },
   { name: "refusal: fault-tolerant on a dynamic graph", algorithm: "fault-tolerant-disp", graph: "cycle", nodes: 8, agents: 4, placement: "single", model: { dynamics: "1-interval" }, refused: "static" },
   { name: "refusal: dynamic-disp with local communication", algorithm: "dynamic-disp", graph: "cycle", nodes: 8, agents: 6, placement: "single", model: { dynamics: "1-interval", nodeIds: "labelled" }, refused: "global communication" },
@@ -101,6 +109,7 @@ const ROUND_LIMIT = 20000;
 const ENGINE = {
   "rooted-disp": { trace: "RootedDisp" },
   "general-disp": { trace: "GeneralDisp" },
+  "mis": { trace: "Mis" },
   "random-walk-disp": { walk: 0 },
   "fault-tolerant-disp": { walk: 1 },
   "dynamic-disp": { walk: 2 },
@@ -165,13 +174,16 @@ function wasmState(c, graph, seed) {
       const output = simulation.run();
       try {
         const statuses = [...output.statuses()];
-        return {
+        const state = {
           completed: output.termination_code() === 0,
           rounds: Number(output.rounds()),
           // A settler, or a helper (a settler away from home); an explorer is not settled.
           settled: statuses.filter((status) => status !== 1).length,
           positions: [...output.positions()],
         };
+        // MIS: each agent's colour (1 black, 0 grey, -1 undecided), as the CLI's mis_colours names them.
+        if (c.algorithm === "mis") state.colours = [...output.outputs()].map((code) => (code === 1 ? "black" : code === 0 ? "grey" : null));
+        return state;
       } finally {
         output.free();
       }
@@ -265,6 +277,7 @@ for (const c of CASES) {
     same("settlements", theirs.settled, mine.settled);
     same("final positions", theirs.positions, mine.positions);
     same("node occupancies", occupancy(theirs.positions, graph.nodes), occupancy(mine.positions, graph.nodes));
+    if (c.algorithm === "mis") same("colours", native.mis_colours, mine.colours);
     compared += 1;
   }
 }

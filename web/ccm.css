@@ -29,6 +29,8 @@
 .dot.s-idle { background: var(--s-idle); }
 .dot.s-moving { background: var(--s-moving); }
 .dot.n-home { background: var(--n-home); }
+.dot.n-mis-black { background: var(--n-mis-black); box-shadow: inset 0 0 0 1px var(--text-2); }
+.dot.n-mis-grey { background: var(--n-mis-grey); }
 .dot.f-crash { background: var(--f-crash); }
 .dot.f-byzantine { background: var(--f-byzantine); }
 .mark { display: inline-block; flex: none; width: 12px; height: 12px; box-sizing: border-box; }

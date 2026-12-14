@@ -138,6 +138,10 @@ await js("(() => { const s = document.getElementById('algorithm'); s.value = 're
 await sleep(150);
 const rendezvous = await js(`({ agents: ccm.settings.values.agents, labels: !document.querySelector('[data-key="labels"]').hidden, families: [...document.getElementById("set-family").options].map((o) => o.value).join(",") })`);
 check("Rendezvous: two agents, the labels box, trees only", rendezvous.agents === 2 && rendezvous.labels && !/complete|grid|cycle/.test(rendezvous.families), JSON.stringify(rendezvous));
+await js("(() => { const s = document.getElementById('algorithm'); s.value = 'mis'; s.dispatchEvent(new Event('change')); })()");
+await sleep(150);
+const misLock = await js(`({ agents: ccm.settings.values.agents, nodes: ccm.settings.values.nodes, agentsDisabled: document.getElementById("set-agents-n").disabled, placement: ccm.settings.values.placement, placementDisabled: document.getElementById("set-placement").disabled })`);
+check("MIS by agents: one agent per node, the placement fixed at node 0", misLock.agents === misLock.nodes && misLock.agentsDisabled && misLock.placement === "rooted" && misLock.placementDisabled, JSON.stringify(misLock));
 await js("(() => { const s = document.getElementById('algorithm'); s.value = 'drop'; s.dispatchEvent(new Event('change')); })()");
 await sleep(150);
 check("choosing another algorithm lifts the locks and gives the reader's values back", await js(`!document.getElementById("set-placement").disabled && !document.getElementById("set-agents-n").disabled && ccm.settings.values.agents !== 2`));
@@ -328,6 +332,13 @@ const boardOn = await pixels("--surface-solid");
 // A badge is an 11 px square that partly covers its node, so each adds roughly 50-80 surface pixels; how many
 // nodes hold a record at the end depends on the walk, so require one badge's worth, not several.
 check("a whiteboard is a badge on its node, filled with the surface token", boardOn > boardOff + 50, `${boardOff} → ${boardOn} pixels`);
+
+// MIS by agents: a black node is filled with --n-mis-black and a grey one with --n-mis-grey, and the page names the result.
+await endOf("?algorithm=mis&family=path&nodes=8");
+const misBlack = await pixels("--n-mis-black");
+const misGrey = await pixels("--n-mis-grey");
+const misMessage = await js("document.getElementById('message').textContent");
+check("MIS by agents: the run ends with black and grey nodes drawn in their tokens, and the summary says so", (await state()) === "ended" && misBlack > 80 && misGrey > 80 && /\d+ black and \d+ grey/.test(misMessage), `${misBlack} black px, ${misGrey} grey px, ${misMessage}`);
 await shot("6-whiteboard");
 await endOf("?algorithm=random_walk&family=complete&nodes=8&agents=6&faults=none");
 const byzOff = await pixels("--f-byzantine");

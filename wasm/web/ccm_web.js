@@ -378,7 +378,7 @@ function __wbg_adapter_35(arg0, arg1, arg2) {
 }
 
 function __wbg_adapter_46(arg0, arg1) {
-    wasm._dyn_core_9b3796e30d99ddb7___ops__function__FnMut_____Output______as_wasm_bindgen_81a474bddd2e5274___closure__WasmClosure___describe__invoke______(arg0, arg1);
+    wasm._dyn_core_9b3796e30d99ddb7___ops__function__FnMut_____Output______as_wasm_bindgen_e0d6144b7d4510a5___closure__WasmClosure___describe__invoke______(arg0, arg1);
 }
 
 async function __wbg_load(module, imports) {

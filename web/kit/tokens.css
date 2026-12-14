@@ -67,6 +67,8 @@
   --n-hole: #0b0d12;
   --n-home: #0f9e82;
   --n-pebble: #f4b63e;
+  --n-mis-black: #1c1f26;
+  --n-mis-grey: #b4bac6;
 
   /* Semantic overlays and markers */
   --m-multiplicity: #ff7828;
@@ -151,6 +153,8 @@
     --e-safe: #4ade80;
     --e-suspect: #fbbf24;
     --n-home: #39d3b4;
+    --n-mis-black: #05070a;
+    --n-mis-grey: #8b919c;
     --m-pattern-line: #eab308;
     --m-adversary: #ff4d8d;
     --m-task-blue: #60a5fa;
@@ -193,6 +197,8 @@
   --e-safe: #4ade80;
   --e-suspect: #fbbf24;
   --n-home: #39d3b4;
+  --n-mis-black: #05070a;
+  --n-mis-grey: #8b919c;
   --m-pattern-line: #eab308;
   --m-adversary: #ff4d8d;
   --m-task-blue: #60a5fa;

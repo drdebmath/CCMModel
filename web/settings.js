@@ -23,6 +23,7 @@ export const ALGORITHMS = [
   ["Other tasks", [
     ["leader_election", "Leader election"],
     ["rendezvous", "Rendezvous (2 agents)"],
+    ["mis", "MIS by agents"],
   ]],
   ["Survey model", [
     ["random_walk", "Random walk dispersion"],
@@ -34,7 +35,7 @@ export const ALGORITHM_KEYS = ALGORITHMS.flatMap(([, list]) => list.map(([key]) 
 export const ALGORITHM_NAMES = Object.fromEntries(ALGORITHMS.flatMap(([, list]) => list));
 
 /** Algorithms that start every agent at node 0. */
-export const ROOTED_ONLY = ["help", "p1tree", "rooted", "rooted_async", "fault_tolerant"];
+export const ROOTED_ONLY = ["help", "p1tree", "rooted", "rooted_async", "fault_tolerant", "mis"];
 
 /** The algorithms written against the survey's assumption axes: they run through one engine and show the model panels. */
 export const MODEL_ALGORITHMS = ["random_walk", "fault_tolerant", "dynamic"];
@@ -90,7 +91,7 @@ export const SCHEMA = {
       hint: "Where the agents start. Most algorithms of the papers start every agent at node 0." },
     { key: "agents", group: "topology", label: "Agents", kind: "log", min: 1, max: 10000, step: 1, value: 5,
       enabledBy: () => true,
-      hint: "How many agents. Leader election puts one on every node and rendezvous runs two." },
+      hint: "How many agents. Leader election and MIS put one on every node and rendezvous runs two." },
     { key: "groups", group: "topology", parent: "placement", label: "Groups", kind: "range", min: 1, max: 64, step: 1, value: 3,
       hint: "Agents are dealt round-robin onto this many seeded nodes.", showIf: (v) => v.placement === "groups" },
     { key: "startNodes", group: "topology", parent: "placement", label: "Start nodes", kind: "range", min: 1, max: 64, step: 1, value: 3,

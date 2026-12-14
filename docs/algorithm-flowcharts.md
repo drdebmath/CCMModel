@@ -8,7 +8,8 @@ notes say why. Read [behavior-spec.md](behavior-spec.md) for Drop-and-Freeze and
 Help-by-Scouts, [p1tree.md](p1tree.md) for P1Tree,
 [rooted-disp.md](rooted-disp.md) for RootedDisp,
 [leader-election.md](leader-election.md) for leader election,
-[rendezvous.md](rendezvous.md) for Rendezvous, and the
+[rendezvous.md](rendezvous.md) for Rendezvous,
+[mis.md](mis.md) for MIS by agents, and the
 [gap and trace note](2507.01298-optimal-dispersion-under-asynchrony/gap-and-trace-note.md)
 for RootedAsync, before drawing conclusions from any of them. The interactive version, [`docs.html`](../docs.html),
 explains every box and opens its code.
@@ -32,6 +33,7 @@ question (its arrows are the answers), dashed = a helper the step calls.
 - [Leader election](#leader-election) — `ccm-algorithms`
 - [GeneralDisp](#generaldisp) — `ccm-algorithms`
 - [Rendezvous](#rendezvous) — `ccm-algorithms`
+- [MIS by agents](#mis-by-agents) — `ccm-algorithms`
 - [FaultTolerantDisp](#faulttolerantdisp) — `ccm-algorithms`
 - [DynamicDisp](#dynamicdisp) — `ccm-algorithms`
 
@@ -4934,6 +4936,587 @@ pub const fn symbol(label: u32, index: u32) -> Option<bool> {
 
 ---
 
+## MIS by agents
+
+Maximal independent set by agents from a rooted start, from Chand, Molla and Sivasubramaniam, *Run for Cover: Dominating Set via Mobile Agents*, Section 4.1 (Algorithm 2, Theorem 2) on the DFS Traversal Protocol of Section 3.1. Not a dispersion: it also colours the agents, and the black ones stand on a maximal independent set. There are `n` agents on a connected graph of `n` nodes, all on one node. [mis.md](mis.md) has the time model, the decisions taken where the paper leaves a choice and the counters.
+
+The group walks the graph depth-first, taking ports in cyclic order. On an empty node the smallest ID in the group settles. If the node it just left holds a black agent, the settler turns grey at once. Otherwise it visits every neighbour alone, out and back, two rounds per port, while the group waits, and turns black if none of them holds a black agent, else grey. The root's agent is black from the start.
+
+```mermaid
+flowchart TD
+    classDef k_entry fill:#e8eaff,stroke:#5b6cf0,color:#111,stroke-width:1.5px
+    classDef k_step fill:#ffffff,stroke:#8b98b3,color:#111
+    classDef k_decision fill:#fff4dc,stroke:#c98a12,color:#111
+    classDef k_end fill:#ddf6ef,stroke:#0f9e82,color:#111,stroke-width:1.5px
+    classDef k_aside fill:#f6f7fa,stroke:#8b98b3,color:#333,stroke-dasharray:4 3
+    subgraph lane0["Start"]
+        start(["Run MIS by agents<br/><small>simulate()</small>"])
+        check["n agents on one node, graph connected?<br/><small>connected()</small>"]
+        root["Smallest ID settles at the root, black<br/><small>Simulation::run()</small>"]
+    end
+    subgraph lane1["The walk"]
+        walk["Group leaves by the next port<br/><small>walk()</small>"]
+        move["One synchronous round: the whole group crosses<br/><small>move_group()</small>"]
+        limit["Round limit reached?<br/><small>check_limit()</small>"]
+        stopped(["Stopped<br/><small>RoundLimitReached</small>"])
+        arrive{"Node empty?<br/><small>walk()</small>"}
+        bounce["Settled node: turn back or take its next port<br/><small>walk()</small>"]
+        settle["Smallest ID of the group settles<br/><small>settle()</small>"]
+    end
+    subgraph lane2["Colour"]
+        pblack{"Parent black?<br/><small>walk()</small>"}
+        grey["Grey at once<br/><small>fix_colour()</small>"]
+        scan["Scan every port, out and back<br/><small>scan()</small>"]
+        round["One scan round: only the scanner moves<br/><small>scan_round()</small>"]
+        colour["Black if no neighbour is black, else grey<br/><small>fix_colour()</small>"]
+    end
+    subgraph lane3["Stop?"]
+        done{"All n agents coloured?<br/><small>walk()</small>"}
+        completed(["Completed<br/><small>validate_final()</small>"])
+    end
+    start --> check
+    check --> root
+    root --> walk
+    walk -. "each crossing" .-> move
+    walk -. "before every round" .-> limit
+    limit -- "yes" --> stopped
+    walk --> arrive
+    arrive -- "yes" --> settle
+    arrive -- "no" --> bounce
+    bounce -- "next port" --> walk
+    settle --> pblack
+    pblack -- "yes" --> grey
+    pblack -- "no" --> scan
+    scan -. "2 per port" .-> round
+    scan --> colour
+    grey --> done
+    colour --> done
+    done -- "yes" --> completed
+    done -- "no: next port" --> walk
+    class start k_entry
+    class check k_step
+    class root k_step
+    class walk k_step
+    class move k_aside
+    class limit k_aside
+    class stopped k_end
+    class arrive k_decision
+    class bounce k_step
+    class settle k_step
+    class pblack k_decision
+    class grey k_step
+    class scan k_step
+    class round k_aside
+    class colour k_step
+    class done k_decision
+    class completed k_end
+```
+
+**Notes**
+
+- The group carries one bit, the colour of the settled agent at the node it left, so a parent's colour costs no round. A scan visits every port, the parent's included, with no early stop.
+- Arriving forward on a settled node, the group goes straight back through the port it came by (a bounce, counted as a backtrack). Settling takes no round.
+- The run ends in the round the last colour is fixed. The round limit is checked before every round, and `round_bound` is `8m − 2n + 2 − 2·δ(root)`; the paper's Lemma 1 text says `4m + 2n − 2` for the walk, which does not add its own terms.
+- Refused before the first round: no agents, a number of agents other than `n`, a start outside the graph, agents on more than one node, and a graph that is not connected.
+
+### Code
+
+`simulate` — [crates/ccm-algorithms/src/mis.rs:244](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis.rs#L244-L284)
+
+```rust
+/// Runs the algorithm with caller-supplied metrics and recorder.
+///
+/// `round_limit` bounds the rounds. Reaching it returns the partial state as
+/// [`Termination::RoundLimitReached`], with no outputs.
+///
+/// # Errors
+///
+/// Returns an error for an empty graph, no agents, a number of agents other
+/// than the number of nodes, a start outside the graph, a placement that is
+/// not rooted, a graph that is not connected, or a broken invariant.
+pub fn simulate<M: Metrics, R: Recorder>(
+    graph: &PortGraph,
+    starts: &[NodeId],
+    round_limit: u64,
+    metrics: M,
+    recorder: R,
+) -> Result<(MisResult, M, R), MisError> {
+    let nodes = graph.node_count();
+    if nodes == 0 {
+        return Err(MisError::EmptyGraph);
+    }
+    let Some(&root) = starts.first() else {
+        return Err(MisError::NoAgents);
+    };
+    if starts.len() != nodes {
+        return Err(MisError::AgentCountMismatch {
+            agents: starts.len(),
+            nodes,
+        });
+    }
+    if let Some(&outside) = starts.iter().find(|node| node.index() >= nodes) {
+        return Err(MisError::InvalidStart(outside));
+    }
+    if starts.iter().any(|&node| node != root) {
+        return Err(MisError::NonRootedStart);
+    }
+    if !connected(graph) {
+        return Err(MisError::Disconnected);
+    }
+    Simulation::new(graph, starts, root, round_limit, metrics, recorder)?.run()
+}
+```
+
+`connected` — [crates/ccm-algorithms/src/mis.rs:286](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis.rs#L286-L304)
+
+```rust
+/// Whether every node can be reached from node 0. A check on the input, made
+/// before the run; no agent uses it.
+fn connected(graph: &PortGraph) -> bool {
+    let nodes = graph.node_count();
+    let mut reached = vec![false; nodes];
+    let mut queue = vec![NodeId(0)];
+    reached[0] = true;
+    let mut count = 1;
+    while let Some(node) = queue.pop() {
+        for (_, edge) in graph.ports(node) {
+            if !reached[edge.neighbor.index()] {
+                reached[edge.neighbor.index()] = true;
+                count += 1;
+                queue.push(edge.neighbor);
+            }
+        }
+    }
+    count == nodes
+}
+```
+
+`run` — [crates/ccm-algorithms/src/mis.rs:428](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis.rs#L428-L482)
+
+```rust
+    fn run(mut self) -> Result<(MisResult, M, R), MisError> {
+        // Section 4.1: the smallest ID settles at the root and is black at
+        // once. No scan and no round (decision D5).
+        let first = self.group.remove(0);
+        self.settle(first, self.root, None);
+        self.fix_colour(first, Colour::Black);
+        let agents = u64::try_from(self.memory.len()).unwrap_or(u64::MAX);
+        self.metrics.observe_memory(LogicalMemory {
+            agent_state_words: MEMORY_WORDS_PER_AGENT.saturating_mul(agents),
+            ..LogicalMemory::default()
+        });
+        self.record(Phase::Other);
+
+        let termination = match self.walk() {
+            Ok(()) => {
+                self.validate_final()?;
+                Termination::Completed
+            }
+            Err(Halt::Limit) => Termination::RoundLimitReached {
+                limit: self.round_limit,
+            },
+            Err(Halt::Error(error)) => return Err(error),
+        };
+        let completed = termination == Termination::Completed;
+        let agents = (0..self.store.len())
+            .map(|index| {
+                let state = self.state(agent_id(index));
+                let memory = self.memory[index];
+                MisAgent {
+                    node: state.node,
+                    home: state.home,
+                    memory,
+                    output: if completed {
+                        memory
+                            .colour
+                            .output()
+                            .map(|colour| AgentOutput::Mis { colour })
+                    } else {
+                        None
+                    },
+                }
+            })
+            .collect();
+        Ok((
+            MisResult {
+                termination,
+                root: self.root,
+                agents,
+                rounds: self.rounds,
+                stats: self.stats,
+            },
+            self.metrics,
+            self.recorder,
+        ))
+    }
+```
+
+`walk` — [crates/ccm-algorithms/src/mis.rs:484](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis.rs#L484-L595)
+
+```rust
+    /// The DFS Traversal Protocol of Section 3.1 with Algorithm 2's colouring
+    /// step, until the last walker has settled and fixed its colour.
+    fn walk(&mut self) -> Result<(), Halt> {
+        if self.group.is_empty() {
+            return Ok(());
+        }
+        // Section 3.1: the group leaves the root through the minimum port,
+        // the paper's 1, which is port 0 here. The root's settler records it.
+        let root_settler = self.settler_at(self.root)?;
+        self.memory[root_settler.index()].child = Some(PortId(0));
+        let mut exit = PortId(0);
+        let mut crossing = Crossing::Forward;
+        loop {
+            let from = self.group_node;
+            // Algorithm 2, line 9: the group carries one bit, the colour of
+            // the settler at the node it leaves. Read there, at no cost
+            // (decision D4).
+            let parent_is_black =
+                self.memory[self.settler_at(from)?.index()].colour == Colour::Black;
+            self.move_group(from, exit, crossing)?;
+            let w = self.group_node;
+            let entry = self
+                .state(self.group[0])
+                .arrival_port
+                .ok_or(broken(InvariantViolation::InvalidTraversal))?;
+            let degree = self.graph.degree(w).unwrap_or(0);
+
+            match self.store.settled_agent_at(w) {
+                None => {
+                    // Section 3.1, forward, w empty. Only a forward crossing
+                    // can end on an empty node.
+                    if crossing != Crossing::Forward {
+                        return Err(broken(InvariantViolation::InvalidTraversal).into());
+                    }
+                    let parent_settler = self.settler_at(from)?;
+                    let newcomer = self.group.remove(0);
+                    self.depth[w.index()] = self.depth[from.index()] + 1;
+                    self.settle(newcomer, w, Some(entry));
+                    if self.recorder.enabled() {
+                        self.events.push(SimulationEvent::TreeEdgeAdded {
+                            parent: parent_settler,
+                            child: newcomer,
+                            parent_node: from,
+                            child_node: w,
+                            parent_port: Some(exit),
+                            child_port: Some(entry),
+                        });
+                    }
+                    if parent_is_black {
+                        // Algorithm 2, lines 9-10: grey at once.
+                        self.stats.parent_black_shortcuts += 1;
+                        self.fix_colour(newcomer, Colour::Grey);
+                        self.record(Phase::Movement);
+                    } else {
+                        // Algorithm 2, lines 11-12: the settler visits every
+                        // neighbour while the group waits here.
+                        self.record(Phase::Movement);
+                        self.scan(newcomer, w, degree)?;
+                    }
+                    if self.group.is_empty() {
+                        // The last colour is fixed: the run is over.
+                        return Ok(());
+                    }
+                    // Section 3.1: child <- (child + 1) mod delta, with the
+                    // entry port as the port last used. The settler stores it.
+                    let next = PortId((entry.0 + 1) % degree);
+                    self.memory[newcomer.index()].child = Some(next);
+                    crossing = if next == entry {
+                        // Every port at w has been used: backtrack.
+                        Crossing::Backtrack
+                    } else {
+                        Crossing::Forward
+                    };
+                    exit = next;
+                }
+                Some(settler) => {
+                    if crossing == Crossing::Forward {
+                        // Section 3.1, forward, w non-empty: the node was
+                        // visited, so the group turns back through the port
+                        // it came by (decision D2).
+                        crossing = Crossing::Bounce;
+                        exit = entry;
+                        self.record(Phase::Movement);
+                        continue;
+                    }
+                    // Section 3.1, backtrack: child <- (child + 1) mod delta,
+                    // where child is the port last used here, kept by the
+                    // settler. The settler stores the new value.
+                    let last = self.memory[settler.index()]
+                        .child
+                        .ok_or(broken(InvariantViolation::InvalidTraversal))?;
+                    let parent = self.memory[settler.index()].parent;
+                    if parent.is_none() && last.0 + 1 >= degree {
+                        // The root has no parent port to stop at; it has used
+                        // every port and agents remain.
+                        return Err(MisError::RootExhausted.into());
+                    }
+                    let next = PortId((last.0 + 1) % degree);
+                    self.memory[settler.index()].child = Some(next);
+                    crossing = if Some(next) == parent {
+                        // No port left but the parent's: stay in backtrack and
+                        // exit through it (the paper's missing else-branch).
+                        Crossing::Backtrack
+                    } else {
+                        Crossing::Forward
+                    };
+                    exit = next;
+                    self.record(Phase::Movement);
+                }
+            }
+        }
+    }
+```
+
+`move_group` — [crates/ccm-algorithms/src/mis.rs:597](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis.rs#L597-L639)
+
+```rust
+    /// One round: the whole group leaves `from` through `port`.
+    fn move_group(&mut self, from: NodeId, port: PortId, crossing: Crossing) -> Result<(), Halt> {
+        self.check_limit()?;
+        self.intents.clear();
+        for index in 0..self.group.len() {
+            self.intents.push(MoveIntent {
+                agent: self.group[index],
+                from,
+                port,
+            });
+        }
+        apply_move_intents(
+            self.graph,
+            &mut self.store,
+            &mut self.intents,
+            &mut self.metrics,
+        )?;
+        self.rounds += 1;
+        self.metrics.logical_rounds(RoundKind::Movement, 1);
+        self.metrics.group_move(self.group.len());
+        self.stats.group_move_rounds += 1;
+        match crossing {
+            Crossing::Forward => self.stats.forward_moves += 1,
+            Crossing::Backtrack => {
+                self.stats.backtracks += 1;
+                self.metrics.backtrack();
+            }
+            Crossing::Bounce => {
+                self.stats.bounces += 1;
+                self.metrics.backtrack();
+            }
+        }
+        self.group_node = self.state(self.group[0]).node;
+        if self.recorder.enabled() {
+            self.events.push(SimulationEvent::GroupMoved {
+                agents: self.group.clone(),
+                from,
+                to: self.group_node,
+                out_port: port,
+            });
+        }
+        Ok(())
+    }
+```
+
+`check_limit` — [crates/ccm-algorithms/src/mis.rs:774](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis.rs#L774-L780)
+
+```rust
+    fn check_limit(&self) -> Result<(), Halt> {
+        if self.rounds >= self.round_limit {
+            Err(Halt::Limit)
+        } else {
+            Ok(())
+        }
+    }
+```
+
+`settle` — [crates/ccm-algorithms/src/mis.rs:743](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis.rs#L743-L759)
+
+```rust
+    /// Makes `agent` a settler at `node` for good. Settling is local
+    /// computation and takes no round (decision D3).
+    fn settle(&mut self, agent: AgentId, node: NodeId, parent: Option<PortId>) {
+        self.store
+            .mark_settled(agent, node)
+            .expect("the group stands on an empty node and the agent is unsettled");
+        let memory = &mut self.memory[agent.index()];
+        memory.settled = true;
+        memory.parent = parent;
+        self.settled_count += 1;
+        self.max_depth = self.max_depth.max(self.depth[node.index()]);
+        self.metrics.settlement();
+        if self.recorder.enabled() {
+            self.events
+                .push(SimulationEvent::AgentSettled { agent, node });
+        }
+    }
+```
+
+`fix_colour` — [crates/ccm-algorithms/src/mis.rs:761](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis.rs#L761-L772)
+
+```rust
+    /// Fixes an agent's colour for good and announces it as its output.
+    fn fix_colour(&mut self, agent: AgentId, colour: Colour) {
+        self.memory[agent.index()].colour = colour;
+        if let Some(output) = colour.output() {
+            if self.recorder.enabled() {
+                self.events.push(SimulationEvent::OutputDecided {
+                    agent,
+                    output: AgentOutput::Mis { colour: output },
+                });
+            }
+        }
+    }
+```
+
+`scan` — [crates/ccm-algorithms/src/mis.rs:641](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis.rs#L641-L705)
+
+```rust
+    /// Algorithm 2, line 12: `scanner`, just settled at `v`, visits every one
+    /// of its `degree` ports in ascending order, out and back, and turns black
+    /// if none of the neighbours holds a black agent, else grey. It visits all
+    /// ports, the parent's included, with no early stop (decision D4).
+    fn scan(&mut self, scanner: AgentId, v: NodeId, degree: u16) -> Result<(), Halt> {
+        self.stats.scans += 1;
+        self.stats.scanned_degree_sum += u64::from(degree);
+        let mut saw_black = false;
+        for port in 0..degree {
+            // Out round: the scanner leaves its home through `port`.
+            self.check_limit()?;
+            let home = self.store.vacate_home(scanner)?;
+            if self.recorder.enabled() {
+                self.events.push(SimulationEvent::AgentStateChanged {
+                    agent: scanner,
+                    from: AgentStatus::Settled,
+                    to: AgentStatus::SettledScout,
+                });
+            }
+            self.scan_round(scanner, home, PortId(port), RoundKind::ProbeOut)?;
+            self.metrics.port_probe();
+            self.metrics.probe_out_traversal();
+            self.record(Phase::ScanOut);
+
+            // The scanner looks at the agents on the node it stands on. An
+            // empty neighbour counts as not black.
+            let neighbour = self.state(scanner).node;
+            if let Some(other) = self.store.settled_agent_at(neighbour) {
+                if self.memory[other.index()].colour == Colour::Black {
+                    saw_black = true;
+                }
+            }
+
+            // Back round: through the port it arrived by, to its home.
+            self.check_limit()?;
+            let back = self
+                .state(scanner)
+                .arrival_port
+                .ok_or(broken(InvariantViolation::InvalidTraversal))?;
+            self.scan_round(scanner, neighbour, back, RoundKind::ProbeBack)?;
+            if self.state(scanner).node != v {
+                return Err(broken(InvariantViolation::InvalidTraversal).into());
+            }
+            self.store.return_home(scanner)?;
+            self.metrics.probe_back_traversal();
+            if self.recorder.enabled() {
+                self.events.push(SimulationEvent::AgentStateChanged {
+                    agent: scanner,
+                    from: AgentStatus::SettledScout,
+                    to: AgentStatus::Settled,
+                });
+            }
+            if port + 1 == degree {
+                // The colour is fixed in the round the scanner is home.
+                let colour = if saw_black {
+                    Colour::Grey
+                } else {
+                    Colour::Black
+                };
+                self.fix_colour(scanner, colour);
+            }
+            self.record(Phase::ScanBack);
+        }
+        Ok(())
+    }
+```
+
+`scan_round` — [crates/ccm-algorithms/src/mis.rs:707](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis.rs#L707-L741)
+
+```rust
+    /// One scan round: only the scanner moves.
+    fn scan_round(
+        &mut self,
+        scanner: AgentId,
+        from: NodeId,
+        port: PortId,
+        kind: RoundKind,
+    ) -> Result<(), Halt> {
+        self.intents.clear();
+        self.intents.push(MoveIntent {
+            agent: scanner,
+            from,
+            port,
+        });
+        apply_move_intents(
+            self.graph,
+            &mut self.store,
+            &mut self.intents,
+            &mut self.metrics,
+        )?;
+        self.rounds += 1;
+        self.stats.scan_rounds += 1;
+        self.metrics.logical_rounds(kind, 1);
+        if self.recorder.enabled() {
+            let state = *self.state(scanner);
+            self.events.push(SimulationEvent::AgentMoved {
+                agent: scanner,
+                from,
+                to: state.node,
+                out_port: port,
+                in_port: state.arrival_port,
+            });
+        }
+        Ok(())
+    }
+```
+
+`validate_final` — [crates/ccm-algorithms/src/mis.rs:827](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis.rs#L827-L858)
+
+```rust
+    /// Every agent settled on its own node, none away, none white, and the
+    /// parents form the walk's tree.
+    fn validate_final(&self) -> Result<(), MisError> {
+        if !self.group.is_empty() {
+            return Err(broken(InvariantViolation::InvalidAgentNode));
+        }
+        for index in 0..self.store.len() {
+            let agent = agent_id(index);
+            let state = self.state(agent);
+            if state.status != AgentStatus::Settled
+                || state.home != Some(state.node)
+                || self.store.settled_agent_at(state.node) != Some(agent)
+            {
+                return Err(broken(InvariantViolation::OwnershipIndexMismatch));
+            }
+            let memory = self.memory[index];
+            if memory.colour == Colour::White {
+                return Err(broken(InvariantViolation::InvalidAgentNode));
+            }
+            let valid = if state.node == self.root {
+                memory.parent.is_none()
+            } else {
+                memory
+                    .parent
+                    .is_some_and(|port| self.graph.traverse(state.node, port).is_some())
+            };
+            if !valid {
+                return Err(broken(InvariantViolation::InvalidParent));
+            }
+        }
+        Ok(())
+    }
+```
+
+
+---
+
 ## FaultTolerantDisp
 
 Crash-tolerant dispersion by a depth-first search that restarts, after Pattanayak, Sharma and Mandal, *Dispersion of Mobile Robots Tolerating Faults* (ICDCN 2021 Adjunct). Mobility Matters lists it as the first crash-tolerant dispersion on arbitrary graphs: a rooted start, up to `f ≤ k` crashes, `O(f · min(m, kΔ))` rounds and `O(log(k + Δ))` bits per agent. The paper's pseudocode was not available: the rules here are this repository's reading of the catalogue entry (a DFS that restarts whenever the agent carrying the traversal state crashes).
@@ -5562,15 +6145,18 @@ agent, the leader's ID, rather than a placement. Its cost is fixed by `n` and
 labels.
 ## Beyond dispersion
 
-Rendezvous is not a dispersion: two agents start apart and the run ends when
-they meet. It is the first of the algorithms in which agents compute something
-together rather than spread out.
+Rendezvous and MIS by agents are not dispersions. In rendezvous two agents
+start apart and the run ends when they meet. In MIS by agents one agent per node
+stands on a graph, all of them start together, and the run ends when each has
+fixed a colour: the black ones are a maximal independent set. Both are
+algorithms in which agents compute something rather than only spread out.
 
-| | Rendezvous |
-| --- | --- |
-| Start | two agents on two different nodes of a tree (required) |
-| Who moves | each agent alone, by its own schedule: explore on a 1, wait on a 0 |
-| What it reads | its label, its memory, and the degree and entry port of its node |
-| Port labels | as given; the walk leaves by the port after the entry port |
-| Tree | the graph itself; refused if it is not one |
-| Stops when | both agents stand on one node at the end of a round, or the round limit |
+| | Rendezvous | MIS by agents |
+| --- | --- | --- |
+| Start | two agents on two different nodes of a tree (required) | `n` agents on one node of a connected graph (required) |
+| Who moves | each agent alone, by its own schedule: explore on a 1, wait on a 0 | the group walks depth-first; a settler that must colour itself scans its neighbours alone while the group waits |
+| What it reads | its label, its memory, and the degree and entry port of its node | its memory, the agents at its node and, when scanning, at each neighbour |
+| Port labels | as given; the walk leaves by the port after the entry port | as given; the walk takes ports in cyclic order |
+| Tree | the graph itself; refused if it is not one | the walk's DFS tree, whose edges the settlers' `parent` ports record |
+| Output | the meeting node and round | a colour for every agent, black or grey |
+| Stops when | both agents stand on one node at the end of a round, or the round limit | the last colour is fixed, or the round limit |

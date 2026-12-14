@@ -99,17 +99,29 @@ fn summary<R: Recorder>(
             .unwrap();
             (format!("{result:?}"), metrics)
         }
+        "mis" => {
+            let (result, metrics, _) = ccm_algorithms::mis::simulate(
+                g,
+                starts,
+                1_000_000,
+                ComplexityMetrics::default(),
+                recorder,
+            )
+            .unwrap();
+            (format!("{result:?}"), metrics)
+        }
         other => unreachable!("unknown algorithm {other}"),
     }
 }
 
-const ALGORITHMS: [&str; 6] = [
+const ALGORITHMS: [&str; 7] = [
     "drop_and_freeze",
     "help_by_scouts",
     "p1tree",
     "rooted_disp",
     "general_disp",
     "leader_election",
+    "mis",
 ];
 
 fn cases() -> Vec<PortGraph> {
@@ -135,6 +147,7 @@ fn the_same_input_gives_the_same_result() {
 /// Where each agent ended, whether it settled, and the home it claims. A
 /// Drop-and-Freeze agent never leaves the node it settles at, so its node is
 /// its home.
+#[allow(clippy::too_many_lines)]
 fn final_placement(
     algorithm: &str,
     g: &PortGraph,
@@ -228,6 +241,21 @@ fn final_placement(
                 .map(|agent| (agent.node, agent.home.is_some(), agent.home));
             (result.termination, agents.collect())
         }
+        "mis" => {
+            let (result, _, _) = ccm_algorithms::mis::simulate(
+                g,
+                starts,
+                LIMIT,
+                ComplexityMetrics::default(),
+                NoTrace,
+            )
+            .unwrap();
+            let agents = result
+                .agents
+                .iter()
+                .map(|agent| (agent.node, agent.home.is_some(), agent.home));
+            (result.termination, agents.collect())
+        }
         other => unreachable!("unknown algorithm {other}"),
     }
 }
@@ -260,8 +288,9 @@ fn every_run_ends_with_at_most_one_agent_per_node() {
                         generate_graph(&GraphSpec::new(family.clone(), nodes), assignment, seed)
                             .unwrap();
                     for agents in [4, nodes] {
-                        // Leader election needs one agent per node.
-                        if algorithm == "leader_election" && agents != nodes {
+                        // Leader election and MIS need one agent per node.
+                        if (algorithm == "leader_election" || algorithm == "mis") && agents != nodes
+                        {
                             continue;
                         }
                         let case = format!(

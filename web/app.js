@@ -113,6 +113,7 @@ function locksFor(a, values) {
     locks.crowded = { value: false, reason: "It disperses at most one agent per node." };
   }
   if (a === "leader_election") locks.agents = { value: values.nodes, reason: "Leader election puts one agent on every node." };
+  if (a === "mis") locks.agents = { value: values.nodes, reason: "MIS puts one agent on every node." };
   if (a === "rendezvous") {
     locks.agents = { value: 2, reason: "Rendezvous runs two agents." };
     locks.placement = { value: values.placement, reason: "Rendezvous starts its two agents on two seeded nodes." };

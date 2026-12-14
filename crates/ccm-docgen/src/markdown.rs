@@ -19,7 +19,8 @@ notes say why. Read [behavior-spec.md](behavior-spec.md) for Drop-and-Freeze and
 Help-by-Scouts, [p1tree.md](p1tree.md) for P1Tree,
 [rooted-disp.md](rooted-disp.md) for RootedDisp,
 [leader-election.md](leader-election.md) for leader election,
-[rendezvous.md](rendezvous.md) for Rendezvous, and the
+[rendezvous.md](rendezvous.md) for Rendezvous,
+[mis.md](mis.md) for MIS by agents, and the
 [gap and trace note](2507.01298-optimal-dispersion-under-asynchrony/gap-and-trace-note.md)
 for RootedAsync, before drawing conclusions from any of them. The interactive version, [`docs.html`](../docs.html),
 explains every box and opens its code.
@@ -62,18 +63,21 @@ agent, the leader's ID, rather than a placement. Its cost is fixed by `n` and
 labels.
 ## Beyond dispersion
 
-Rendezvous is not a dispersion: two agents start apart and the run ends when
-they meet. It is the first of the algorithms in which agents compute something
-together rather than spread out.
+Rendezvous and MIS by agents are not dispersions. In rendezvous two agents
+start apart and the run ends when they meet. In MIS by agents one agent per node
+stands on a graph, all of them start together, and the run ends when each has
+fixed a colour: the black ones are a maximal independent set. Both are
+algorithms in which agents compute something rather than only spread out.
 
-| | Rendezvous |
-| --- | --- |
-| Start | two agents on two different nodes of a tree (required) |
-| Who moves | each agent alone, by its own schedule: explore on a 1, wait on a 0 |
-| What it reads | its label, its memory, and the degree and entry port of its node |
-| Port labels | as given; the walk leaves by the port after the entry port |
-| Tree | the graph itself; refused if it is not one |
-| Stops when | both agents stand on one node at the end of a round, or the round limit |
+| | Rendezvous | MIS by agents |
+| --- | --- | --- |
+| Start | two agents on two different nodes of a tree (required) | `n` agents on one node of a connected graph (required) |
+| Who moves | each agent alone, by its own schedule: explore on a 1, wait on a 0 | the group walks depth-first; a settler that must colour itself scans its neighbours alone while the group waits |
+| What it reads | its label, its memory, and the degree and entry port of its node | its memory, the agents at its node and, when scanning, at each neighbour |
+| Port labels | as given; the walk leaves by the port after the entry port | as given; the walk takes ports in cyclic order |
+| Tree | the graph itself; refused if it is not one | the walk's DFS tree, whose edges the settlers' `parent` ports record |
+| Output | the meeting node and round | a colour for every agent, black or grey |
+| Stops when | both agents stand on one node at the end of a round, or the round limit | the last colour is fixed, or the round limit |
 ";
 
 /// Text for a mermaid label: quotes and angle brackets as entities.
