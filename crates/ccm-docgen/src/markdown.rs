@@ -20,7 +20,8 @@ Help-by-Scouts, [p1tree.md](p1tree.md) for P1Tree,
 [rooted-disp.md](rooted-disp.md) for RootedDisp,
 [leader-election.md](leader-election.md) for leader election,
 [rendezvous.md](rendezvous.md) for Rendezvous,
-[mis.md](mis.md) for MIS by agents, and the
+[mis.md](mis.md) for MIS by agents,
+[bfs-tree.md](bfs-tree.md) for the BFS tree, and the
 [gap and trace note](2507.01298-optimal-dispersion-under-asynchrony/gap-and-trace-note.md)
 for RootedAsync, before drawing conclusions from any of them. The interactive version, [`docs.html`](../docs.html),
 explains every box and opens its code.
@@ -78,6 +79,12 @@ algorithms in which agents compute something rather than only spread out.
 | Tree | the graph itself; refused if it is not one | the walk's DFS tree, whose edges the settlers' `parent` ports record |
 | Output | the meeting node and round | a colour for every agent, black or grey |
 | Stops when | both agents stand on one node at the end of a round, or the round limit | the last colour is fixed, or the round limit |
+
+The BFS tree is not a dispersion either: like leader election it starts where the
+dispersions end, one agent per node, and every agent outputs its depth, its parent
+port and its children. Its cost is fixed by the root's eccentricity and `Δ`:
+exactly `(ecc + 1) · 2Δ` rounds, whatever the port labels; the labels change only
+which BFS tree it builds.
 ";
 
 /// Text for a mermaid label: quotes and angle brackets as entities.

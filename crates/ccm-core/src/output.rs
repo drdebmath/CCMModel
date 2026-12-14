@@ -1,4 +1,4 @@
-use crate::AgentId;
+use crate::{AgentId, PortId};
 
 /// What one agent outputs at the end of a run.
 ///
@@ -11,6 +11,15 @@ pub enum AgentOutput {
     /// Leader election: whether this agent is the leader, and the agent it
     /// learnt is the leader.
     Leader { is_leader: bool, leader: AgentId },
+    /// BFS tree: this agent's distance from the root, the port at its home
+    /// leading to its parent (`None` at the root), and how many children it
+    /// has. The child ports themselves are on the algorithm's typed result
+    /// and, as tree edges, in its trace.
+    BfsTree {
+        depth: u32,
+        parent: Option<PortId>,
+        children: u16,
+    },
     /// Maximal independent set: the colour this agent fixed. The black agents
     /// stand on a maximal independent set.
     Mis { colour: MisColour },

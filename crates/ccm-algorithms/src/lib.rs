@@ -10,9 +10,10 @@
 //! output. `rendezvous` is not a dispersion either: two labelled agents meet in
 //! a tree (Dessmark et al.). `mis` is neither: rooted DFS dispersion in which
 //! every agent also fixes a colour, the black agents being a maximal
-//! independent set (Chand et al.). Every module is a self-contained, deterministic
+//! independent set (Chand et al.). BFS constructs a tree from a known or elected root. Every module is a self-contained, deterministic
 //! simulation over a `ccm_core::PortGraph`. Tests live in `ccm-experiments/tests`.
 
+pub mod bfs_tree;
 pub mod common;
 pub mod drop_and_freeze;
 pub mod dynamic_disp;

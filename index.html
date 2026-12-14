@@ -23,9 +23,9 @@
   <link rel="modulepreload" href="web/kit/shell.js">
   <link rel="modulepreload" href="web/kit/link-kit.js">
   <link rel="modulepreload" href="web/settings.js">
-  <link rel="modulepreload" href="main.js?v=a8500f5c5c1f4565">
-  <link rel="modulepreload" href="wasm/web/ccm_web.js?v=a8500f5c5c1f4565">
-  <link rel="preload" href="wasm/web/ccm_web_bg.wasm?v=a8500f5c5c1f4565" as="fetch" crossorigin>
+  <link rel="modulepreload" href="main.js?v=30f15fdbb8cd8a79">
+  <link rel="modulepreload" href="wasm/web/ccm_web.js?v=30f15fdbb8cd8a79">
+  <link rel="preload" href="wasm/web/ccm_web_bg.wasm?v=30f15fdbb8cd8a79" as="fetch" crossorigin>
   <!-- preload:end -->
 </head>
 <body>
@@ -137,6 +137,12 @@
       <span class="item"><i class="dot s-idle"></i>walking with the group</span>
       <span class="item"><i class="dot s-held"></i>scanning a neighbour (ringed)</span>
       <span class="item">grey edges = the walk's tree</span>
+</span>
+    <span id="bfsLegend" class="legend-group hidden">
+      <span class="item"><i class="dot s-done"></i>at home</span>
+      <span class="item"><i class="dot s-held"></i>visiting a neighbour</span>
+      <span class="item"><i class="mark mark-edge-tree"></i>tree edge, child to parent</span>
+      <span class="item">ring = root · d = depth</span>
     </span>
     <span id="legendTip" class="item tip-line">Hover a node for details · click to inspect</span>
   </div>

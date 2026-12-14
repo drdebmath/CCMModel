@@ -84,6 +84,8 @@ const CASES = [
   { name: "dynamic-disp grid", algorithm: "dynamic-disp", graph: "grid:4", nodes: 16, agents: 13, placement: "uniform:3", model: DYNAMIC({ dynamics: "1-interval" }) },
 
   // MIS by agents (Chand, Molla and Sivasubramaniam, Section 4.1): one agent per node, all on one node.
+  { name: "BFS path", algorithm: "bfs-tree", graph: "path", nodes: 12, agents: 12, placement: "dispersed" },
+  { name: "BFS after election", algorithm: "leader-election-bfs", graph: "grid:4", nodes: 16, agents: 16, placement: "dispersed" },
   { name: "mis path", algorithm: "mis", graph: "path", nodes: 12, agents: 12, placement: "single" },
   { name: "mis grid", algorithm: "mis", graph: "grid:4", nodes: 16, agents: 16, placement: "single" },
   { name: "mis random", algorithm: "mis", graph: "random-connected:9", nodes: 20, agents: 20, placement: "single" },
@@ -109,6 +111,8 @@ const ROUND_LIMIT = 20000;
 const ENGINE = {
   "rooted-disp": { trace: "RootedDisp" },
   "general-disp": { trace: "GeneralDisp" },
+  "bfs-tree": { trace: "BfsTree" },
+  "leader-election-bfs": { trace: "LeaderElectionBfs" },
   "mis": { trace: "Mis" },
   "random-walk-disp": { walk: 0 },
   "fault-tolerant-disp": { walk: 1 },
@@ -181,6 +185,7 @@ function wasmState(c, graph, seed) {
           settled: statuses.filter((status) => status !== 1).length,
           positions: [...output.positions()],
         };
+        if (c.algorithm.endsWith("bfs-tree") || c.algorithm === "leader-election-bfs") state.tree = [...output.outputs()];
         // MIS: each agent's colour (1 black, 0 grey, -1 undecided), as the CLI's mis_colours names them.
         if (c.algorithm === "mis") state.colours = [...output.outputs()].map((code) => (code === 1 ? "black" : code === 0 ? "grey" : null));
         return state;
@@ -277,6 +282,7 @@ for (const c of CASES) {
     same("settlements", theirs.settled, mine.settled);
     same("final positions", theirs.positions, mine.positions);
     same("node occupancies", occupancy(theirs.positions, graph.nodes), occupancy(mine.positions, graph.nodes));
+    if (mine.tree) same("BFS depth, parent port and child count", native.bfs_tree?.flat(), mine.tree);
     if (c.algorithm === "mis") same("colours", native.mis_colours, mine.colours);
     compared += 1;
   }

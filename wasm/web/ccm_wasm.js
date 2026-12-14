@@ -68,7 +68,7 @@ function takeFromExternrefTable0(idx) {
 }
 /**
  * Algorithm selector shared by native and browser callers.
- * @enum {0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}
+ * @enum {0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11}
  */
 export const AlgorithmSelector = Object.freeze({
     HelpByScouts: 0, "0": "HelpByScouts",
@@ -104,6 +104,15 @@ export const AlgorithmSelector = Object.freeze({
      * per node.
      */
     Mis: 9, "9": "Mis",
+    /**
+     * BFS tree by agents from a known root, ID 1: one agent per node,
+     * dispersed.
+     */
+    BfsTree: 10, "10": "BfsTree",
+    /**
+     * Leader election, then the BFS tree from the elected leader.
+     */
+    LeaderElectionBfs: 11, "11": "LeaderElectionBfs",
 });
 /**
  * Trace policy. `Bounded` uses the supplied record and sampling limits.
@@ -252,7 +261,9 @@ export class SimulationOutput {
      * Each agent's output in dense agent order, for algorithms that compute
      * one; empty for the dispersion algorithms or when the run stopped
      * early. Leader election: the leader's agent ID, so an agent is the
-     * leader exactly when its entry is its own index.
+     * leader exactly when its entry is its own index. BFS tree: three entries
+     * per agent, its depth, the port at its home leading to its parent (-1 at
+     * the root) and its number of children.
      * @returns {Int32Array}
      */
     outputs() {

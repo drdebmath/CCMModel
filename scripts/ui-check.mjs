@@ -142,6 +142,10 @@ await js("(() => { const s = document.getElementById('algorithm'); s.value = 'mi
 await sleep(150);
 const misLock = await js(`({ agents: ccm.settings.values.agents, nodes: ccm.settings.values.nodes, agentsDisabled: document.getElementById("set-agents-n").disabled, placement: ccm.settings.values.placement, placementDisabled: document.getElementById("set-placement").disabled })`);
 check("MIS by agents: one agent per node, the placement fixed at node 0", misLock.agents === misLock.nodes && misLock.agentsDisabled && misLock.placement === "rooted" && misLock.placementDisabled, JSON.stringify(misLock));
+await js("(() => { const s = document.getElementById('algorithm'); s.value = 'bfs_tree'; s.dispatchEvent(new Event('change')); })()");
+await sleep(150);
+const tree = await js(`({ agents: ccm.settings.values.agents, nodes: ccm.settings.values.nodes, placement: ccm.settings.values.placement, agentsLocked: document.getElementById("set-agents-n").disabled, placementLocked: document.getElementById("set-placement").disabled })`);
+check("BFS tree: one agent on every node, the agent count follows the nodes and the placement is fixed", tree.agents === tree.nodes && tree.placement === "dispersed" && tree.agentsLocked && tree.placementLocked, JSON.stringify(tree));
 await js("(() => { const s = document.getElementById('algorithm'); s.value = 'drop'; s.dispatchEvent(new Event('change')); })()");
 await sleep(150);
 check("choosing another algorithm lifts the locks and gives the reader's values back", await js(`!document.getElementById("set-placement").disabled && !document.getElementById("set-agents-n").disabled && ccm.settings.values.agents !== 2`));

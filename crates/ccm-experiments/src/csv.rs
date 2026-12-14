@@ -2,6 +2,7 @@ use crate::runner::{
     algorithm_kind, algorithm_label, scheduler_label, termination_label, time_unit, RunResult,
 };
 use ccm_core::{AgentOutput, Algorithm, MisColour};
+use std::fmt::Write as _;
 
 /// Stable tabular schema: exactly one row per independent simulation trial.
 pub const CSV_HEADER: &str = "algorithm,algorithm_version,git_commit,graph_model,port_assignment,placement,nodes,edges,agents,seed,starts,completed,termination,rounds,macro_rounds,probe_rounds,movement_rounds,agent_moves,edge_traversals,port_probes,probe_out_traversals,probe_back_traversals,settlements,backtracks,group_moves,maximum_group_size,maximum_simultaneously_unsettled,maximum_tree_depth,peak_owned_nodes,scout_operations,vacates,chase_operations,follow_operations,retraces,peak_logical_memory_words,algorithm_kind,scheduler,time_unit,labels,memory_bits_per_agent\n";
@@ -236,6 +237,34 @@ pub fn results_to_json(results: &[RunResult]) -> String {
             Some(bits) => output.push_str(&bits.to_string()),
             None => output.push_str("null"),
         }
+        if matches!(
+            result.algorithm,
+            Algorithm::BfsTree | Algorithm::LeaderElectionBfs
+        ) {
+            output.push_str(",\"bfs_tree\":");
+            if let Some(outputs) = &result.outputs {
+                output.push('[');
+                for (i, entry) in outputs.iter().enumerate() {
+                    if i != 0 {
+                        output.push(',');
+                    }
+                    if let AgentOutput::BfsTree {
+                        depth,
+                        parent,
+                        children,
+                    } = entry
+                    {
+                        let port = parent.map_or(-1, |p| i32::from(p.0));
+                        write!(output, "[{depth},{port},{children}]").expect("writing to a String");
+                    } else {
+                        output.push_str("null");
+                    }
+                }
+                output.push(']');
+            } else {
+                output.push_str("null");
+            }
+        }
         // MIS only: each agent's colour in agent-ID order. Written for no other
         // algorithm, so their JSON is unchanged.
         if result.algorithm == Algorithm::Mis {
@@ -254,7 +283,7 @@ pub fn results_to_json(results: &[RunResult]) -> String {
                             AgentOutput::Mis {
                                 colour: MisColour::Grey,
                             } => "\"grey\"",
-                            AgentOutput::Leader { .. } => "null",
+                            AgentOutput::BfsTree { .. } | AgentOutput::Leader { .. } => "null",
                         });
                     }
                     output.push(']');
@@ -410,6 +439,8 @@ mod tests {
             (Algorithm::FaultTolerantDisp, "paper"),
             (Algorithm::DynamicDisp, "paper"),
             (Algorithm::Mis, "paper"),
+            (Algorithm::BfsTree, "paper"),
+            (Algorithm::LeaderElectionBfs, "paper"),
         ] {
             assert_eq!(
                 cell(&result(algorithm), "algorithm_kind"),

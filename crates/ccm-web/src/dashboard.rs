@@ -160,14 +160,18 @@ fn build_jobs(config: &SweepConfig) -> (Array, Vec<Series>) {
             config.tree_branching,
             config.seed,
         );
-        let election = config.algorithm == "leader_election";
         let mis = config.algorithm == "mis";
+        // Leader election and the BFS tree need one agent per node.
+        let one_per_node = matches!(
+            config.algorithm.as_str(),
+            "leader_election" | "bfs_tree" | "leader_election_bfs"
+        );
         for agents in config.agent_counts() {
-            // Leader election and MIS need one agent per node, so each of
-            // their points is a graph of `agents` nodes with one agent on each.
-            // Election's fixed schedule, and MIS's round bound, always fit the
-            // limit.
-            let (graph, starts, round_limit) = if election || mis {
+            // Leader election and the BFS tree need one agent per node, so each
+            // of their points is a graph of `agents` nodes with one agent on
+            // each, and the limit is raised to fit the run: the election's
+            // fixed schedule, the BFS tree's n · 2Δ, or both.
+            let (graph, starts, round_limit) = if one_per_node || mis {
                 let graph = make_graph_full(
                     family,
                     agents,
@@ -187,7 +191,13 @@ fn build_jobs(config: &SweepConfig) -> (Array, Vec<Series>) {
                         0,
                     );
                     let starts: Vec<u32> = (0..graph.node_count as u32).collect();
-                    let limit = config.round_limit.max(schedule.length());
+                    let tree = 2 * crate::graph_max_degree(&graph) as u64 * graph.node_count as u64;
+                    let fits = match config.algorithm.as_str() {
+                        "bfs_tree" => tree,
+                        "leader_election_bfs" => schedule.length() + tree,
+                        _ => schedule.length(),
+                    };
+                    let limit = config.round_limit.max(fits);
                     (graph, js_sys::Uint32Array::from(&starts[..]), limit)
                 }
             } else {
@@ -889,6 +899,10 @@ pub fn start_dashboard() -> Result<(), JsValue> {
                      node 0."
                 } else if algorithm == "rooted" {
                     "RootedDisp requires a rooted start; every sweep places all agents at node 0."
+                } else if algorithm == "bfs_tree" || algorithm == "leader_election_bfs" {
+                    "The BFS tree needs one agent per node: each point is a graph with as many \
+                     nodes as agents, one agent on each and ID 1 at node 0 as the root, so the x \
+                     axis is n. The Nodes box is not used, and the round limit is raised to fit."
                 } else if algorithm == "leader_election" {
                     "Leader election needs one agent per node: each point is a graph with as many \
                      nodes as agents, one agent on each, so the x axis is n. The Nodes box is not \

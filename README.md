@@ -11,10 +11,12 @@ mobile-agent dispersion algorithms:
 - GeneralDisp, the general HEO-DFS of Sudo et al. with the Zombie method, for
   agents starting on any nodes.
 
-and two algorithms beyond dispersion: rendezvous of two labelled agents in a
+The simulator also supports rendezvous of two labelled agents in a
 tree, after Dessmark et al. (see [docs/rendezvous.md](docs/rendezvous.md)), and
 a maximal independent set by agents from a rooted start, after Chand, Molla and
 Sivasubramaniam (see [docs/mis.md](docs/mis.md)).
+
+For [BFS tree construction](docs/bfs-tree.md), use `bfs-tree` with a known root or `leader-election-bfs` to elect one first. Both start with one agent per node (`--placement dispersed`). The [MIS algorithm](docs/mis.md) starts all agents at one node (`--placement single:0`). In all three modes, set the agent count equal to the node count.
 
 Native experiments and browser playback execute the same authoritative
 Rust algorithms. The repository is Rust end to end: simulation core, native

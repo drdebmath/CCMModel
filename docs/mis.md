@@ -12,9 +12,7 @@ paper states that the black set is an MIS.
 
 > **Where it lives.** The algorithm is `crates/ccm-algorithms/src/mis.rs`. The
 > CLI accepts `--algorithm mis`; CSV rows carry `mis` and
-> `algorithm_kind = paper`. Part 1 of this work covers the algorithm, the
-> runner, the CLI and the trace phases; the page, the flowchart and the golden
-> sweep rows are added after it.
+> `algorithm_kind = paper`. The JSON field `mis_colours` lists each agent’s colour in ID order. The browser view shows the walk and the scans.
 
 Like leader election, the result is not only where the agents end: each agent
 also has an **output**, here its colour. `AgentOutput::Mis { colour }` carries
