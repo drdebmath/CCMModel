@@ -672,6 +672,34 @@ fn mis_is_refused_under_every_non_default_axis() {
     }
 }
 
+#[test]
+fn mis_general_is_refused_under_every_non_default_axis() {
+    for flag in [
+        ["--dynamics", "1-interval"],
+        ["--direction", "directed"],
+        ["--faults", "crash:1"],
+        ["--comm", "global"],
+        ["--whiteboard", "bits:2"],
+        ["--agent-ids", "anonymous"],
+        ["--node-ids", "labelled"],
+    ] {
+        let mut args = vec![
+            "run",
+            "--algorithm",
+            "mis-general",
+            "--graph",
+            "complete",
+            "--nodes",
+            "6",
+            "--agents",
+            "6",
+        ];
+        args.extend_from_slice(&flag);
+        let error = stderr_of_failure(&ccm(&args));
+        assert!(error.contains("classic model"), "{flag:?}: {error}");
+    }
+}
+
 // --- the combined smoke runs ----------------------------------------------
 
 #[test]

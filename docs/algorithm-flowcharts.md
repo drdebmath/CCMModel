@@ -10,6 +10,7 @@ Help-by-Scouts, [p1tree.md](p1tree.md) for P1Tree,
 [leader-election.md](leader-election.md) for leader election,
 [rendezvous.md](rendezvous.md) for Rendezvous,
 [mis.md](mis.md) for MIS by agents,
+[mis-general.md](mis-general.md) for MIS by agents from an arbitrary start,
 [bfs-tree.md](bfs-tree.md) for the BFS tree, and the
 [gap and trace note](2507.01298-optimal-dispersion-under-asynchrony/gap-and-trace-note.md)
 for RootedAsync, before drawing conclusions from any of them. The interactive version, [`docs.html`](../docs.html),
@@ -35,6 +36,7 @@ question (its arrows are the answers), dashed = a helper the step calls.
 - [GeneralDisp](#generaldisp) — `ccm-algorithms`
 - [Rendezvous](#rendezvous) — `ccm-algorithms`
 - [MIS by agents](#mis-by-agents) — `ccm-algorithms`
+- [MIS by agents, general start](#mis-by-agents,-general-start) — `ccm-algorithms`
 - [FaultTolerantDisp](#faulttolerantdisp) — `ccm-algorithms`
 - [DynamicDisp](#dynamicdisp) — `ccm-algorithms`
 - [BFS tree](#bfs-tree) — `ccm-algorithms`
@@ -3956,7 +3958,7 @@ flowchart TD
 
 ### Code
 
-`simulate` — [crates/ccm-algorithms/src/general_disp.rs:286](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L286-L300)
+`simulate` — [crates/ccm-algorithms/src/general_disp.rs:290](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L290-L304)
 
 ```rust
 /// Runs `GeneralDisp` with agent `i` starting on `starts[i]`, for at most
@@ -3976,7 +3978,7 @@ pub fn simulate<M: Metrics, R: Recorder>(
 }
 ```
 
-`legitimate` — [crates/ccm-algorithms/src/general_disp.rs:1124](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L1124-L1147)
+`legitimate` — [crates/ccm-algorithms/src/general_disp.rs:1128](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L1128-L1151)
 
 ```rust
     /// Definition 1: every agent on its own node, no zombie, every settler
@@ -4005,7 +4007,7 @@ pub fn simulate<M: Metrics, R: Recorder>(
     }
 ```
 
-`slot1_election` — [crates/ccm-algorithms/src/general_disp.rs:520](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L520-L549)
+`slot1_election` — [crates/ccm-algorithms/src/general_disp.rs:524](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L524-L553)
 
 ```rust
     /// Slot 1 (lines 3–6): leaders meeting a stronger group become zombies.
@@ -4040,7 +4042,7 @@ pub fn simulate<M: Metrics, R: Recorder>(
     }
 ```
 
-`slot2_settle` — [crates/ccm-algorithms/src/general_disp.rs:551](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L551-L644)
+`slot2_settle` — [crates/ccm-algorithms/src/general_disp.rs:555](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L555-L648)
 
 ```rust
     /// Slot 2 (lines 8–21): settle a zombie or incorporate the settler, level
@@ -4139,7 +4141,7 @@ pub fn simulate<M: Metrics, R: Recorder>(
     }
 ```
 
-`slot3_helpers_go` — [crates/ccm-algorithms/src/general_disp.rs:668](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L668-L690)
+`slot3_helpers_go` — [crates/ccm-algorithms/src/general_disp.rs:672](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L672-L694)
 
 ```rust
     /// Slot 3 (line 61): settlers with `help` set walk to the centre.
@@ -4167,7 +4169,7 @@ pub fn simulate<M: Metrics, R: Recorder>(
     }
 ```
 
-`slot4_check` — [crates/ccm-algorithms/src/general_disp.rs:713](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L713-L750)
+`slot4_check` — [crates/ccm-algorithms/src/general_disp.rs:717](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L717-L754)
 
 ```rust
     /// Slot 4 (lines 31–36): find missing helpers, dismiss weaker ones, and
@@ -4210,7 +4212,7 @@ pub fn simulate<M: Metrics, R: Recorder>(
     }
 ```
 
-`slot5_finish` — [crates/ccm-algorithms/src/general_disp.rs:752](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L752-L765)
+`slot5_finish` — [crates/ccm-algorithms/src/general_disp.rs:756](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L756-L769)
 
 ```rust
     /// Slot 5 (lines 38–40): a finished probe sends its helpers home.
@@ -4229,7 +4231,7 @@ pub fn simulate<M: Metrics, R: Recorder>(
     }
 ```
 
-`slot6_probe_out` — [crates/ccm-algorithms/src/general_disp.rs:767](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L767-L815)
+`slot6_probe_out` — [crates/ccm-algorithms/src/general_disp.rs:771](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L771-L819)
 
 ```rust
     /// Slot 6 (lines 43–47): probers go out, one port each.
@@ -4283,7 +4285,7 @@ pub fn simulate<M: Metrics, R: Recorder>(
     }
 ```
 
-`commit` — [crates/ccm-algorithms/src/general_disp.rs:1043](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L1043-L1067)
+`commit` — [crates/ccm-algorithms/src/general_disp.rs:1047](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L1047-L1071)
 
 ```rust
     /// Commits the step's moves together and charges one round.
@@ -4313,7 +4315,7 @@ pub fn simulate<M: Metrics, R: Recorder>(
     }
 ```
 
-`slot7_probe_back` — [crates/ccm-algorithms/src/general_disp.rs:817](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L817-L848)
+`slot7_probe_back` — [crates/ccm-algorithms/src/general_disp.rs:821](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L821-L852)
 
 ```rust
     /// Slot 7 (lines 49–54): recruit a same-group settler and come back.
@@ -4350,7 +4352,7 @@ pub fn simulate<M: Metrics, R: Recorder>(
     }
 ```
 
-`slot8_tally` — [crates/ccm-algorithms/src/general_disp.rs:850](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L850-L875)
+`slot8_tally` — [crates/ccm-algorithms/src/general_disp.rs:854](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L854-L879)
 
 ```rust
     /// Slot 8 (lines 56–59): record the pass and send helpers home.
@@ -4381,7 +4383,7 @@ pub fn simulate<M: Metrics, R: Recorder>(
     }
 ```
 
-`chase` — [crates/ccm-algorithms/src/general_disp.rs:877](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L877-L963)
+`chase` — [crates/ccm-algorithms/src/general_disp.rs:881](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L881-L967)
 
 ```rust
     /// Slots 9–10 (lines 63–68): weak zombies chase in both slots, strong
@@ -4473,7 +4475,7 @@ pub fn simulate<M: Metrics, R: Recorder>(
     }
 ```
 
-`slot11_move` — [crates/ccm-algorithms/src/general_disp.rs:965](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L965-L1029)
+`slot11_move` — [crates/ccm-algorithms/src/general_disp.rs:969](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L969-L1033)
 
 ```rust
     /// Slot 11 (lines 23–26): move forward through `next`, or back.
@@ -4543,7 +4545,7 @@ pub fn simulate<M: Metrics, R: Recorder>(
     }
 ```
 
-`slot12_parent` — [crates/ccm-algorithms/src/general_disp.rs:1031](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L1031-L1041)
+`slot12_parent` — [crates/ccm-algorithms/src/general_disp.rs:1035](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/general_disp.rs#L1035-L1045)
 
 ```rust
     /// Slot 12 (lines 27–29): leaders that moved record `parent ← pin`.
@@ -5502,6 +5504,748 @@ fn connected(graph: &PortGraph) -> bool {
                 return Err(broken(InvariantViolation::InvalidAgentNode));
             }
             let valid = if state.node == self.root {
+                memory.parent.is_none()
+            } else {
+                memory
+                    .parent
+                    .is_some_and(|port| self.graph.traverse(state.node, port).is_some())
+            };
+            if !valid {
+                return Err(broken(InvariantViolation::InvalidParent));
+            }
+        }
+        Ok(())
+    }
+```
+
+
+---
+
+## MIS by agents, general start
+
+Maximal independent set by agents from an arbitrary start, from Chand, Molla and Sivasubramaniam, *Run for Cover: Dominating Set via Mobile Agents*, Section 4.2, with `PROCEDURE_MYN` of Section 3.2. There are `n` agents on a connected graph of `n` nodes, started on any nodes. [mis-general.md](mis-general.md) has the time model, the agreed decisions, the round bound and the memory table.
+
+`GeneralDisp` puts one agent on every node and leaves a forest of parent ports. Every agent learns its tree root's ID; then, `ℓ` times (`ℓ` the number of start nodes), neighbours exchange labels and each tree carries the smallest up to its root and back down. The root `r*` of the smallest label walks the graph once, depth first, and every agent fixes its colour on the first visit.
+
+```mermaid
+flowchart TD
+    classDef k_entry fill:#e8eaff,stroke:#5b6cf0,color:#111,stroke-width:1.5px
+    classDef k_step fill:#ffffff,stroke:#8b98b3,color:#111
+    classDef k_decision fill:#fff4dc,stroke:#c98a12,color:#111
+    classDef k_end fill:#ddf6ef,stroke:#0f9e82,color:#111,stroke-width:1.5px
+    classDef k_aside fill:#f6f7fa,stroke:#8b98b3,color:#333,stroke-dasharray:4 3
+    subgraph lane0["Disperse"]
+        start(["Run MIS from any start<br/><small>simulate()</small>"])
+        check["n agents, graph connected?<br/><small>connected()</small>"]
+        disperse["GeneralDisp: one agent per node<br/><small>general_disp::simulate()</small>"]
+        handoff["Hand-off: homes and parent ports<br/><small>hand_off()</small>"]
+    end
+    subgraph lane1["Elect"]
+        init["Every agent learns its root's ID<br/><small>cast()</small>"]
+        myn["Neighbours take the smaller label<br/><small>meet_your_neighbours()</small>"]
+        up["Upcast: the smallest label to the root<br/><small>cast()</small>"]
+        down["Downcast: the root's label to the tree<br/><small>cast()</small>"]
+        visit["Two rounds: out, exchange, back<br/><small>visit()</small>"]
+        phases{"ℓ phases done?<br/><small>elect()</small>"}
+    end
+    subgraph lane2["Walk and colour"]
+        walk["r* leaves by the next port<br/><small>walk()</small>"]
+        step["One round: r* crosses an edge<br/><small>step()</small>"]
+        limit["Round limit reached?<br/><small>check_limit()</small>"]
+        pblack{"First visit: parent black?<br/><small>walk()</small>"}
+        grey["Grey at once<br/><small>fix_colour()</small>"]
+        scan["Scan every port; black if none is black<br/><small>scan()</small>"]
+        home{"r* home, every root port used?<br/><small>walk()</small>"}
+        completed(["Completed<br/><small>validate_final()</small>"])
+    end
+    start -. "first" .-> check
+    start --> disperse
+    disperse --> handoff
+    handoff --> init
+    init --> myn
+    myn --> up
+    up --> down
+    up -. "per sub-slot" .-> visit
+    down --> phases
+    phases -- "no" --> myn
+    phases -- "yes" --> walk
+    walk -. "each crossing" .-> step
+    walk -. "before every round" .-> limit
+    walk --> pblack
+    pblack -- "yes" --> grey
+    pblack -- "no" --> scan
+    grey --> home
+    scan --> home
+    home -- "yes" --> completed
+    home -- "no" --> walk
+    class start k_entry
+    class check k_aside
+    class disperse k_step
+    class handoff k_step
+    class init k_step
+    class myn k_step
+    class up k_step
+    class down k_step
+    class visit k_aside
+    class phases k_decision
+    class walk k_step
+    class step k_aside
+    class limit k_aside
+    class pblack k_decision
+    class grey k_step
+    class scan k_step
+    class home k_decision
+    class completed k_end
+```
+
+**Notes**
+
+- `GeneralDisp` is a substitution for the paper's dispersion, and that `ℓ` phases suffice after it is measured, not proved.
+- A label moves one tree edge by ID-bit visits: a hop window has a sub-slot for every bit and value, so a child and its parent meet once in each window.
+- An empty neighbour in a scan can only be `r*`'s home, and counts as black.
+- Refused before the first round: no agents, a number of agents other than `n`, a start outside the graph and a graph that is not connected.
+
+### Code
+
+`simulate` — [crates/ccm-algorithms/src/mis_general.rs:276](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis_general.rs#L276-L373)
+
+```rust
+/// Runs the algorithm with caller-supplied metrics and recorder.
+///
+/// `round_limit` bounds all rounds together. Reaching it returns the partial
+/// state as [`Termination::RoundLimitReached`], with no outputs.
+///
+/// # Errors
+///
+/// Returns an error for an empty graph, no agents, a number of agents other
+/// than the number of nodes, a start outside the graph, a graph that is not
+/// connected, labels that have not agreed after `ℓ` phases, a failed
+/// dispersion, or a broken invariant.
+pub fn simulate<M: Metrics, R: Recorder>(
+    graph: &PortGraph,
+    starts: &[NodeId],
+    round_limit: u64,
+    metrics: M,
+    recorder: R,
+) -> Result<(MisGeneralResult, M, R), MisGeneralError> {
+    let nodes = graph.node_count();
+    if nodes == 0 {
+        return Err(MisGeneralError::EmptyGraph);
+    }
+    if starts.is_empty() {
+        return Err(MisGeneralError::NoAgents);
+    }
+    if starts.len() != nodes {
+        return Err(MisGeneralError::AgentCountMismatch {
+            agents: starts.len(),
+            nodes,
+        });
+    }
+    if let Some(&outside) = starts.iter().find(|node| node.index() >= nodes) {
+        return Err(MisGeneralError::InvalidStart(outside));
+    }
+    if !connected(graph) {
+        return Err(MisGeneralError::Disconnected);
+    }
+    let mut occupied = vec![false; nodes];
+    let distinct_starts = starts
+        .iter()
+        .filter(|node| !std::mem::replace(&mut occupied[node.index()], true))
+        .count();
+    let delta = max_degree(graph);
+    let mut tally = MisGeneralStats {
+        distinct_starts,
+        id_bits: id_bits(nodes),
+        max_degree: delta,
+        memory_bits_per_agent: memory_bits_per_agent(nodes, delta),
+        ..MisGeneralStats::default()
+    };
+
+    // Section 4.2: dispersion first, by GeneralDisp (decision G2).
+    let (dispersal, mut metrics, recorder) =
+        general_disp::simulate(graph, starts, round_limit, metrics, recorder)
+            .map_err(MisGeneralError::Dispersion)?;
+    tally.dispersion_rounds = dispersal.steps;
+    if dispersal.termination != Termination::Completed {
+        let agents = dispersal
+            .agents
+            .iter()
+            .enumerate()
+            .map(|(index, agent)| MisGeneralAgent {
+                node: agent.node,
+                home: agent.home,
+                memory: MisGeneralMemory {
+                    id: paper_id(index),
+                    label: paper_id(index),
+                    ..MisGeneralMemory::default()
+                },
+                output: None,
+            })
+            .collect();
+        let result = MisGeneralResult {
+            termination: dispersal.termination,
+            agents,
+            rounds: dispersal.steps,
+            stats: tally,
+        };
+        return Ok((result, metrics, recorder));
+    }
+
+    let (store, memory, events) = hand_off(graph, &dispersal, &mut metrics, recorder.enabled())?;
+    Simulation {
+        graph,
+        store,
+        memory,
+        round_limit,
+        rounds: dispersal.steps,
+        stats: tally,
+        metrics,
+        recorder,
+        intents: Vec::with_capacity(nodes),
+        visitors: Vec::with_capacity(nodes),
+        events,
+        max_depth: 0,
+    }
+    .run()
+}
+```
+
+`connected` — [crates/ccm-algorithms/src/mis_general.rs:420](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis_general.rs#L420-L438)
+
+```rust
+/// Whether every node can be reached from node 0. A check on the input, made
+/// before the run; no agent uses it.
+fn connected(graph: &PortGraph) -> bool {
+    let nodes = graph.node_count();
+    let mut reached = vec![false; nodes];
+    let mut queue = vec![NodeId(0)];
+    reached[0] = true;
+    let mut count = 1;
+    while let Some(node) = queue.pop() {
+        for (_, edge) in graph.ports(node) {
+            if !reached[edge.neighbor.index()] {
+                reached[edge.neighbor.index()] = true;
+                count += 1;
+                queue.push(edge.neighbor);
+            }
+        }
+    }
+    count == nodes
+}
+```
+
+`hand_off` — [crates/ccm-algorithms/src/mis_general.rs:375](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis_general.rs#L375-L415)
+
+```rust
+/// Section 4.2's step from dispersion to the election (decisions G3 and G4):
+/// every agent's node is its home, a waiting leader's too, and `GeneralDisp`'s
+/// parent pointers are the forest. Local computation, no round.
+fn hand_off<M: Metrics>(
+    graph: &PortGraph,
+    dispersal: &GeneralResult,
+    metrics: &mut M,
+    traced: bool,
+) -> Result<HandOff, MisGeneralError> {
+    let nodes = graph.node_count();
+    let homes: Vec<NodeId> = dispersal.agents.iter().map(|agent| agent.node).collect();
+    let mut store = AgentStore::new(nodes, &homes)?;
+    let mut events = Vec::new();
+    let mut memory = Vec::with_capacity(nodes);
+    for (index, agent) in dispersal.agents.iter().enumerate() {
+        store.mark_settled(agent_id(index), agent.node)?;
+        if !agent.memory.settled {
+            // A final waiting leader becomes its node's agent.
+            metrics.settlement();
+            if traced {
+                events.push(SimulationEvent::AgentSettled {
+                    agent: agent_id(index),
+                    node: agent.node,
+                });
+            }
+        }
+        // Decision (user-approved), G17: a leader whose last move GeneralDisp's
+        // slot 12 did not record takes the port it arrived by.
+        let parent = agent.unrecorded_pin.or(agent.memory.parent);
+        if parent.is_some_and(|port| graph.traverse(agent.node, port).is_none()) {
+            return Err(broken(InvariantViolation::InvalidParent));
+        }
+        memory.push(MisGeneralMemory {
+            id: paper_id(index),
+            parent,
+            label: paper_id(index),
+            ..MisGeneralMemory::default()
+        });
+    }
+    Ok((store, memory, events))
+}
+```
+
+`elect` — [crates/ccm-algorithms/src/mis_general.rs:574](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis_general.rs#L574-L608)
+
+```rust
+    /// Section 4.2's leader election: the initial downcast (decisions G5, G8),
+    /// then `ℓ` phases of MYN, upcast and downcast (decisions G6, G7). Returns
+    /// `r*`.
+    fn elect(&mut self) -> Result<AgentId, Halt> {
+        let before = self.rounds;
+        self.cast(Visit::Down)?;
+        self.stats.init_rounds = self.rounds - before;
+
+        for _ in 0..self.stats.distinct_starts {
+            let before = self.rounds;
+            self.meet_your_neighbours()?;
+            self.stats.myn_rounds += self.rounds - before;
+            let before = self.rounds;
+            self.cast(Visit::Up)?;
+            self.cast(Visit::Down)?;
+            self.stats.cast_rounds += self.rounds - before;
+            self.stats.phases += 1;
+        }
+
+        // A check made by the simulator: no agent can see it.
+        let label = self.memory[0].label;
+        if self.memory.iter().any(|memory| memory.label != label) {
+            return Err(MisGeneralError::NotConverged {
+                phases: self.stats.distinct_starts,
+            }
+            .into());
+        }
+        // r* is the root whose ID is the label (decision G5).
+        let leader = AgentId(label - 1);
+        if self.memory[leader.index()].parent.is_some() {
+            return Err(broken(InvariantViolation::InvalidParent).into());
+        }
+        self.stats.leader = Some(leader);
+        Ok(leader)
+    }
+```
+
+`meet_your_neighbours` — [crates/ccm-algorithms/src/mis_general.rs:610](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis_general.rs#L610-L628)
+
+```rust
+    /// Section 3.2, Algorithm 1: `b` blocks, rightmost bit first. In a block an
+    /// agent whose bit is 1 visits its ports in ascending order, out and back,
+    /// and stays home for ports it does not have (decision G7).
+    fn meet_your_neighbours(&mut self) -> Result<(), Halt> {
+        for bit in 0..self.stats.id_bits {
+            for port in 0..self.stats.max_degree {
+                self.visitors.clear();
+                for index in 0..self.memory.len() {
+                    let agent = agent_id(index);
+                    let home = self.state(agent).node;
+                    if self.bit(agent, bit) && port < self.graph.degree(home).unwrap_or(0) {
+                        self.visitors.push(agent);
+                    }
+                }
+                self.visit(Visit::Meet, |_| PortId(port))?;
+            }
+        }
+        Ok(())
+    }
+```
+
+`cast` — [crates/ccm-algorithms/src/mis_general.rs:630](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis_general.rs#L630-L652)
+
+```rust
+    /// Section 4.2's up-casting or down-casting (decision G8): `n − 1` hop
+    /// windows. A window has a sub-slot for every ID bit, rightmost first, and
+    /// value 1 then 0, in which the agents whose bit has that value visit their
+    /// parent, out and back. Roots never visit.
+    fn cast(&mut self, kind: Visit) -> Result<(), Halt> {
+        for _ in 1..self.memory.len() {
+            for bit in 0..self.stats.id_bits {
+                for value in [true, false] {
+                    self.visitors.clear();
+                    for index in 0..self.memory.len() {
+                        let agent = agent_id(index);
+                        if self.memory[index].parent.is_some() && self.bit(agent, bit) == value {
+                            self.visitors.push(agent);
+                        }
+                    }
+                    self.visit(kind, |memory| {
+                        memory.parent.expect("only agents with a parent visit")
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
+```
+
+`visit` — [crates/ccm-algorithms/src/mis_general.rs:654](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis_general.rs#L654-L744)
+
+```rust
+    /// Two rounds: each of `self.visitors` leaves home through its port, meets
+    /// the agent at home there if there is one, and comes back. The labels
+    /// exchanged are those held at the start of the round.
+    fn visit(
+        &mut self,
+        kind: Visit,
+        port: impl Fn(&MisGeneralMemory) -> PortId,
+    ) -> Result<(), Halt> {
+        let (out_phase, back_phase) = match kind {
+            Visit::Meet => (Phase::VisitOut, Phase::VisitBack),
+            Visit::Up => (Phase::CastUp, Phase::CastUp),
+            Visit::Down => (Phase::CastDown, Phase::CastDown),
+        };
+
+        // Out round.
+        self.check_limit()?;
+        self.intents.clear();
+        for index in 0..self.visitors.len() {
+            let agent = self.visitors[index];
+            let home = self.store.vacate_home(agent)?;
+            self.intents.push(MoveIntent {
+                agent,
+                from: home,
+                port: port(&self.memory[agent.index()]),
+            });
+            self.changed(agent, AgentStatus::Settled, AgentStatus::SettledScout);
+        }
+        self.commit(RoundKind::ProbeOut)?;
+        for _ in 0..self.visitors.len() {
+            self.metrics.port_probe();
+            self.metrics.probe_out_traversal();
+        }
+        self.stats.visits += u64::try_from(self.visitors.len()).unwrap_or(u64::MAX);
+        self.record(out_phase);
+
+        // Back round.
+        self.check_limit()?;
+        self.intents.clear();
+        let mut meetings = Vec::new();
+        for index in 0..self.visitors.len() {
+            let visitor = self.visitors[index];
+            let state = *self.state(visitor);
+            if let Some(host) = self.store.settled_agent_at(state.node) {
+                meetings.push((
+                    visitor,
+                    host,
+                    state.node,
+                    self.memory[visitor.index()].label,
+                    self.memory[host.index()].label,
+                ));
+            }
+            self.intents.push(MoveIntent {
+                agent: visitor,
+                from: state.node,
+                port: state
+                    .arrival_port
+                    .ok_or(broken(InvariantViolation::InvalidTraversal))?,
+            });
+        }
+        for (visitor, host, node, of_visitor, of_host) in meetings {
+            self.stats.meetings += 1;
+            if self.recorder.enabled() {
+                self.events.push(SimulationEvent::MessageExchanged {
+                    visitor,
+                    host,
+                    node,
+                });
+            }
+            match kind {
+                Visit::Meet => {
+                    self.lower(visitor, of_host);
+                    self.lower(host, of_visitor);
+                }
+                Visit::Up => self.lower(host, of_visitor),
+                Visit::Down => self.set_label(visitor, of_host),
+            }
+        }
+        self.commit(RoundKind::ProbeBack)?;
+        for index in 0..self.visitors.len() {
+            let visitor = self.visitors[index];
+            let state = *self.state(visitor);
+            if state.home != Some(state.node) {
+                return Err(broken(InvariantViolation::InvalidTraversal).into());
+            }
+            self.store.return_home(visitor)?;
+            self.metrics.probe_back_traversal();
+            self.changed(visitor, AgentStatus::SettledScout, AgentStatus::Settled);
+        }
+        self.record(back_phase);
+        Ok(())
+    }
+```
+
+`walk` — [crates/ccm-algorithms/src/mis_general.rs:770](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis_general.rs#L770-L891)
+
+```rust
+    /// Section 4.2's new DFS from `r*`'s node, by `r*` alone, with the
+    /// colouring of Section 4.1, in one pass (decision G9). It runs until `r*`
+    /// is back home with every port there used (decision G20).
+    fn walk(&mut self, leader: AgentId) -> Result<(), Halt> {
+        let n = self.memory.len();
+        let root = self.state(leader).node;
+        // Section 4.2: r* colours itself black at once.
+        self.memory[leader.index()].visited = true;
+        self.fix_colour(leader, Colour::Black);
+        if n == 1 {
+            self.record(Phase::Other);
+            return Ok(());
+        }
+        self.store.vacate_home(leader)?;
+        self.changed(leader, AgentStatus::Settled, AgentStatus::SettledScout);
+
+        // How many agents are coloured, and DFS depths for the metrics.
+        let mut coloured = 1;
+        let mut depth = vec![0; n];
+        // Section 3.1 with Section 4.1 (decisions D1 and D2 of `docs/mis.md`):
+        // the root is left through port 0.
+        self.memory[leader.index()].child = Some(PortId(0));
+        let mut exit = PortId(0);
+        let mut crossing = Crossing::Forward;
+        loop {
+            let from = self.state(leader).node;
+            // r* carries the colour of the agent at the node it leaves; at the
+            // root that is its own.
+            let from_agent = if from == root {
+                leader
+            } else {
+                self.agent_at(from)?
+            };
+            let parent_is_black = self.memory[from_agent.index()].colour == Colour::Black;
+            self.step(leader, from, exit, crossing)?;
+            let state = *self.state(leader);
+            let w = state.node;
+            let entry = state
+                .arrival_port
+                .ok_or(broken(InvariantViolation::InvalidTraversal))?;
+            let degree = self.graph.degree(w).unwrap_or(0);
+
+            // The one empty node is r*'s own home, the root.
+            let settler = match self.store.settled_agent_at(w) {
+                Some(settler) => settler,
+                None if w == root => leader,
+                None => return Err(broken(InvariantViolation::OwnershipIndexMismatch).into()),
+            };
+
+            if !self.memory[settler.index()].visited {
+                // First arrival at w: a forward move.
+                if crossing != Crossing::Forward {
+                    return Err(broken(InvariantViolation::InvalidTraversal).into());
+                }
+                depth[w.index()] = depth[from.index()] + 1;
+                self.max_depth = self.max_depth.max(depth[w.index()]);
+                // Section 4.2: r* rewrites the parent pointer.
+                self.memory[settler.index()].visited = true;
+                self.memory[settler.index()].parent = Some(entry);
+                if self.recorder.enabled() {
+                    self.events.push(SimulationEvent::TreeEdgeAdded {
+                        parent: from_agent,
+                        child: settler,
+                        parent_node: from,
+                        child_node: w,
+                        parent_port: Some(exit),
+                        child_port: Some(entry),
+                    });
+                }
+                if parent_is_black {
+                    // Algorithm 2, lines 9-10: grey at once.
+                    self.stats.parent_black_shortcuts += 1;
+                    self.fix_colour(settler, Colour::Grey);
+                    self.record(Phase::Movement);
+                } else {
+                    self.record(Phase::Movement);
+                    self.scan(settler, w, root, degree)?;
+                }
+                coloured += 1;
+                let next = PortId((entry.0 + 1) % degree);
+                self.memory[settler.index()].child = Some(next);
+                crossing = if next == entry {
+                    Crossing::Backtrack
+                } else {
+                    Crossing::Forward
+                };
+                exit = next;
+            } else if crossing == Crossing::Forward {
+                // A visited node: bounce back.
+                crossing = Crossing::Bounce;
+                exit = entry;
+                self.record(Phase::Movement);
+            } else {
+                let last = self.memory[settler.index()]
+                    .child
+                    .ok_or(broken(InvariantViolation::InvalidTraversal))?;
+                // The root's parent pointer is None and stays so.
+                let parent = self.memory[settler.index()].parent;
+                if settler == leader && last.0 + 1 >= degree {
+                    // Decision (user-approved), G20: every root port has been
+                    // tried, so the DFS is complete and r* is home.
+                    self.store.return_home(leader)?;
+                    self.changed(leader, AgentStatus::SettledScout, AgentStatus::Settled);
+                    self.record(Phase::Movement);
+                    // r* knows n.
+                    if coloured != n {
+                        return Err(broken(InvariantViolation::InvalidAgentNode).into());
+                    }
+                    return Ok(());
+                }
+                let next = PortId((last.0 + 1) % degree);
+                self.memory[settler.index()].child = Some(next);
+                crossing = if Some(next) == parent {
+                    Crossing::Backtrack
+                } else {
+                    Crossing::Forward
+                };
+                exit = next;
+                self.record(Phase::Movement);
+            }
+        }
+    }
+```
+
+`step` — [crates/ccm-algorithms/src/mis_general.rs:893](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis_general.rs#L893-L923)
+
+```rust
+    /// One walk round: `r*` leaves `from` through `port`.
+    fn step(
+        &mut self,
+        leader: AgentId,
+        from: NodeId,
+        port: PortId,
+        crossing: Crossing,
+    ) -> Result<(), Halt> {
+        self.check_limit()?;
+        self.intents.clear();
+        self.intents.push(MoveIntent {
+            agent: leader,
+            from,
+            port,
+        });
+        self.commit(RoundKind::Movement)?;
+        self.stats.walk_rounds += 1;
+        self.metrics.group_move(1);
+        match crossing {
+            Crossing::Forward => self.stats.forward_moves += 1,
+            Crossing::Backtrack => {
+                self.stats.backtracks += 1;
+                self.metrics.backtrack();
+            }
+            Crossing::Bounce => {
+                self.stats.bounces += 1;
+                self.metrics.backtrack();
+            }
+        }
+        Ok(())
+    }
+```
+
+`check_limit` — [crates/ccm-algorithms/src/mis_general.rs:1007](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis_general.rs#L1007-L1013)
+
+```rust
+    fn check_limit(&self) -> Result<(), Halt> {
+        if self.rounds >= self.round_limit {
+            Err(Halt::Limit)
+        } else {
+            Ok(())
+        }
+    }
+```
+
+`fix_colour` — [crates/ccm-algorithms/src/mis_general.rs:988](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis_general.rs#L988-L998)
+
+```rust
+    fn fix_colour(&mut self, agent: AgentId, colour: Colour) {
+        self.memory[agent.index()].colour = colour;
+        if let Some(output) = colour.output() {
+            if self.recorder.enabled() {
+                self.events.push(SimulationEvent::OutputDecided {
+                    agent,
+                    output: AgentOutput::Mis { colour: output },
+                });
+            }
+        }
+    }
+```
+
+`scan` — [crates/ccm-algorithms/src/mis_general.rs:925](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis_general.rs#L925-L986)
+
+```rust
+    /// Section 4.2: `scanner`, on its home `v`, visits all its ports in
+    /// ascending order while `r*` waits, and turns black if it finds no black
+    /// neighbour, else grey.
+    fn scan(&mut self, scanner: AgentId, v: NodeId, root: NodeId, degree: u16) -> Result<(), Halt> {
+        self.stats.scans += 1;
+        self.stats.scanned_degree_sum += u64::from(degree);
+        let mut saw_black = false;
+        for port in 0..degree {
+            self.check_limit()?;
+            let home = self.store.vacate_home(scanner)?;
+            self.changed(scanner, AgentStatus::Settled, AgentStatus::SettledScout);
+            self.intents.clear();
+            self.intents.push(MoveIntent {
+                agent: scanner,
+                from: home,
+                port: PortId(port),
+            });
+            self.commit(RoundKind::ProbeOut)?;
+            self.stats.scan_rounds += 1;
+            self.metrics.port_probe();
+            self.metrics.probe_out_traversal();
+            self.record(Phase::ScanOut);
+
+            let state = *self.state(scanner);
+            let neighbour = state.node;
+            saw_black |= match self.store.settled_agent_at(neighbour) {
+                Some(other) => self.memory[other.index()].colour == Colour::Black,
+                // Decision (user-approved), G9: an empty neighbour can only be
+                // r*'s home, and r* is black.
+                None if neighbour == root => true,
+                None => return Err(broken(InvariantViolation::OwnershipIndexMismatch).into()),
+            };
+
+            self.check_limit()?;
+            self.intents.clear();
+            self.intents.push(MoveIntent {
+                agent: scanner,
+                from: neighbour,
+                port: state
+                    .arrival_port
+                    .ok_or(broken(InvariantViolation::InvalidTraversal))?,
+            });
+            self.commit(RoundKind::ProbeBack)?;
+            self.stats.scan_rounds += 1;
+            if self.state(scanner).node != v {
+                return Err(broken(InvariantViolation::InvalidTraversal).into());
+            }
+            self.store.return_home(scanner)?;
+            self.metrics.probe_back_traversal();
+            self.changed(scanner, AgentStatus::SettledScout, AgentStatus::Settled);
+            if port + 1 == degree {
+                let colour = if saw_black {
+                    Colour::Grey
+                } else {
+                    Colour::Black
+                };
+                self.fix_colour(scanner, colour);
+            }
+            self.record(Phase::ScanBack);
+        }
+        Ok(())
+    }
+```
+
+`validate_final` — [crates/ccm-algorithms/src/mis_general.rs:1084](https://github.com/drdebmath/CCMModel/blob/main/crates/ccm-algorithms/src/mis_general.rs#L1084-L1112)
+
+```rust
+    /// Every agent on its own home and coloured, and the parents point along
+    /// edges, with `r*` the only root.
+    fn validate_final(&self) -> Result<(), MisGeneralError> {
+        for index in 0..self.store.len() {
+            let agent = agent_id(index);
+            let state = self.state(agent);
+            if state.status != AgentStatus::Settled
+                || state.home != Some(state.node)
+                || self.store.settled_agent_at(state.node) != Some(agent)
+            {
+                return Err(broken(InvariantViolation::OwnershipIndexMismatch));
+            }
+            let memory = self.memory[index];
+            if memory.colour == Colour::White {
+                return Err(broken(InvariantViolation::InvalidAgentNode));
+            }
+            let valid = if self.stats.leader == Some(agent) {
                 memory.parent.is_none()
             } else {
                 memory
@@ -6738,21 +7482,22 @@ agent, the leader's ID, rather than a placement. Its cost is fixed by `n` and
 labels.
 ## Beyond dispersion
 
-Rendezvous and MIS by agents are not dispersions. In rendezvous two agents
+Rendezvous and MIS by agents, from either start, are not dispersions. In rendezvous two agents
 start apart and the run ends when they meet. In MIS by agents one agent per node
-stands on a graph, all of them start together, and the run ends when each has
+stands on a graph, all started on one node or, in the general start, on any
+nodes, and the run ends when each has
 fixed a colour: the black ones are a maximal independent set. Both are
 algorithms in which agents compute something rather than only spread out.
 
-| | Rendezvous | MIS by agents |
-| --- | --- | --- |
-| Start | two agents on two different nodes of a tree (required) | `n` agents on one node of a connected graph (required) |
-| Who moves | each agent alone, by its own schedule: explore on a 1, wait on a 0 | the group walks depth-first; a settler that must colour itself scans its neighbours alone while the group waits |
-| What it reads | its label, its memory, and the degree and entry port of its node | its memory, the agents at its node and, when scanning, at each neighbour |
-| Port labels | as given; the walk leaves by the port after the entry port | as given; the walk takes ports in cyclic order |
-| Tree | the graph itself; refused if it is not one | the walk's DFS tree, whose edges the settlers' `parent` ports record |
-| Output | the meeting node and round | a colour for every agent, black or grey |
-| Stops when | both agents stand on one node at the end of a round, or the round limit | the last colour is fixed, or the round limit |
+| | Rendezvous | MIS by agents | MIS, general start |
+| --- | --- | --- | --- |
+| Start | two agents on two different nodes of a tree (required) | `n` agents on one node of a connected graph (required) | `n` agents on any nodes of a connected graph |
+| Who moves | each agent alone, by its own schedule: explore on a 1, wait on a 0 | the group walks depth-first; a settler that must colour itself scans its neighbours alone while the group waits | `GeneralDisp`'s agents; then visitors to neighbours and tree parents; then `r*` alone and one scanner at a time |
+| What it reads | its label, its memory, and the degree and entry port of its node | its memory, the agents at its node and, when scanning, at each neighbour | its memory and the agents on the node it stands on; `n`, `Δ` and the number of start nodes are known |
+| Port labels | as given; the walk leaves by the port after the entry port | as given; the walk takes ports in cyclic order | as given; the DFS takes ports in cyclic order |
+| Tree | the graph itself; refused if it is not one | the walk's DFS tree, whose edges the settlers' `parent` ports record | `GeneralDisp`'s forest, replaced by `r*`'s DFS tree |
+| Output | the meeting node and round | a colour for every agent, black or grey | a colour for every agent, black or grey |
+| Stops when | both agents stand on one node at the end of a round, or the round limit | the last colour is fixed, or the round limit | `r*` has completed its DFS, or the round limit |
 
 The BFS tree is not a dispersion either: like leader election it starts where the
 dispersions end, one agent per node, and every agent outputs its depth, its parent

@@ -21,6 +21,7 @@ Help-by-Scouts, [p1tree.md](p1tree.md) for P1Tree,
 [leader-election.md](leader-election.md) for leader election,
 [rendezvous.md](rendezvous.md) for Rendezvous,
 [mis.md](mis.md) for MIS by agents,
+[mis-general.md](mis-general.md) for MIS by agents from an arbitrary start,
 [bfs-tree.md](bfs-tree.md) for the BFS tree, and the
 [gap and trace note](2507.01298-optimal-dispersion-under-asynchrony/gap-and-trace-note.md)
 for RootedAsync, before drawing conclusions from any of them. The interactive version, [`docs.html`](../docs.html),
@@ -64,21 +65,22 @@ agent, the leader's ID, rather than a placement. Its cost is fixed by `n` and
 labels.
 ## Beyond dispersion
 
-Rendezvous and MIS by agents are not dispersions. In rendezvous two agents
+Rendezvous and MIS by agents, from either start, are not dispersions. In rendezvous two agents
 start apart and the run ends when they meet. In MIS by agents one agent per node
-stands on a graph, all of them start together, and the run ends when each has
+stands on a graph, all started on one node or, in the general start, on any
+nodes, and the run ends when each has
 fixed a colour: the black ones are a maximal independent set. Both are
 algorithms in which agents compute something rather than only spread out.
 
-| | Rendezvous | MIS by agents |
-| --- | --- | --- |
-| Start | two agents on two different nodes of a tree (required) | `n` agents on one node of a connected graph (required) |
-| Who moves | each agent alone, by its own schedule: explore on a 1, wait on a 0 | the group walks depth-first; a settler that must colour itself scans its neighbours alone while the group waits |
-| What it reads | its label, its memory, and the degree and entry port of its node | its memory, the agents at its node and, when scanning, at each neighbour |
-| Port labels | as given; the walk leaves by the port after the entry port | as given; the walk takes ports in cyclic order |
-| Tree | the graph itself; refused if it is not one | the walk's DFS tree, whose edges the settlers' `parent` ports record |
-| Output | the meeting node and round | a colour for every agent, black or grey |
-| Stops when | both agents stand on one node at the end of a round, or the round limit | the last colour is fixed, or the round limit |
+| | Rendezvous | MIS by agents | MIS, general start |
+| --- | --- | --- | --- |
+| Start | two agents on two different nodes of a tree (required) | `n` agents on one node of a connected graph (required) | `n` agents on any nodes of a connected graph |
+| Who moves | each agent alone, by its own schedule: explore on a 1, wait on a 0 | the group walks depth-first; a settler that must colour itself scans its neighbours alone while the group waits | `GeneralDisp`'s agents; then visitors to neighbours and tree parents; then `r*` alone and one scanner at a time |
+| What it reads | its label, its memory, and the degree and entry port of its node | its memory, the agents at its node and, when scanning, at each neighbour | its memory and the agents on the node it stands on; `n`, `Δ` and the number of start nodes are known |
+| Port labels | as given; the walk leaves by the port after the entry port | as given; the walk takes ports in cyclic order | as given; the DFS takes ports in cyclic order |
+| Tree | the graph itself; refused if it is not one | the walk's DFS tree, whose edges the settlers' `parent` ports record | `GeneralDisp`'s forest, replaced by `r*`'s DFS tree |
+| Output | the meeting node and round | a colour for every agent, black or grey | a colour for every agent, black or grey |
+| Stops when | both agents stand on one node at the end of a round, or the round limit | the last colour is fixed, or the round limit | `r*` has completed its DFS, or the round limit |
 
 The BFS tree is not a dispersion either: like leader election it starts where the
 dispersions end, one agent per node, and every agent outputs its depth, its parent

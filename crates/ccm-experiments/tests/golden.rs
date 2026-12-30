@@ -3,7 +3,8 @@
 //! algorithm come first, then a multi-start comparison of the algorithms
 //! defined for scattered starts on identical inputs, then leader election
 //! with one agent per node, dispersed and rooted, then MIS and rendezvous, then the
-//! BFS tree from a known root and after leader election.
+//! BFS tree from a known root and after leader election, then MIS from an
+//! arbitrary start.
 //!
 //! A refactor passes only if it changes no result and no metric. A change that
 //! is meant to alter behaviour regenerates the file in the same commit, with
@@ -150,6 +151,7 @@ fn sweep_csv() -> String {
     results.extend(rendezvous_rows());
     results.extend(mis_rows());
     results.extend(bfs_tree_rows());
+    results.extend(mis_general_rows());
     results_to_csv(&results)
 }
 
@@ -238,6 +240,51 @@ fn bfs_tree_rows() -> Vec<ccm_experiments::RunResult> {
                         graph: GraphSpec::new(family.clone(), nodes),
                         port_assignment,
                         placement: PlacementSpec::Dispersed,
+                        agents: nodes,
+                        seed: 1,
+                        round_limit: None,
+                        scheduler: SchedulerModel::Synchronous,
+                        labels: Vec::new(),
+                        assumptions: ccm_core::ModelAssumptions::default(),
+                    };
+                    let spec = SweepSpec::new(base).with_seeds(vec![1, 2, 3]);
+                    for result in run_sweep_parallel(&BuiltinRunner, &spec, 4) {
+                        let mut result = result.expect("every golden configuration runs");
+                        result.git_commit = "unknown";
+                        results.push(result);
+                    }
+                }
+            }
+        }
+    }
+    results
+}
+
+/// MIS by agents from an arbitrary start: one agent per node, clustered and
+/// uniform, on a few families.
+fn mis_general_rows() -> Vec<ccm_experiments::RunResult> {
+    const FEW: [GraphFamily; 4] = [
+        GraphFamily::Path,
+        GraphFamily::Star,
+        GraphFamily::Grid { columns: 4 },
+        GraphFamily::RandomConnected { extra_edges: 6 },
+    ];
+    let placements = [
+        PlacementSpec::Clustered {
+            centers: vec![NodeId(0), NodeId(7)],
+        },
+        PlacementSpec::UniformRandom { distinct_nodes: 3 },
+    ];
+    let mut results = Vec::new();
+    for family in FEW {
+        for port_assignment in PORTS {
+            for placement in &placements {
+                for nodes in [8, 12] {
+                    let base = RunRequest {
+                        algorithm: Algorithm::MisGeneral,
+                        graph: GraphSpec::new(family.clone(), nodes),
+                        port_assignment,
+                        placement: placement.clone(),
                         agents: nodes,
                         seed: 1,
                         round_limit: None,

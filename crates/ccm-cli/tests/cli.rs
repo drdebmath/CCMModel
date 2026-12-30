@@ -515,6 +515,98 @@ fn mis_refuses_starts_and_counts_it_is_not_defined_for() {
 }
 
 #[test]
+fn a_mis_general_sweep_completes_within_the_bound() {
+    for graph in ["path", "star", "complete", "grid:4", "random-connected:9"] {
+        for (ports, placement) in [
+            ("canonical", "single"),
+            ("random", "uniform:4"),
+            ("adversarial", "clustered:0,11"),
+            ("random", "dispersed"),
+        ] {
+            let output = ccm(&[
+                "sweep",
+                "--algorithm",
+                "mis-general",
+                "--graph",
+                graph,
+                "--nodes",
+                "12",
+                "--agents",
+                "12",
+                "--seeds",
+                "1,2,3",
+                "--ports",
+                ports,
+                "--placement",
+                placement,
+                "--workers",
+                "2",
+            ]);
+            let table = rows(&output);
+            assert_eq!(table.len(), 3, "{graph} {ports} {placement}");
+            for row in &table {
+                let case = format!("{graph} {ports} {placement}");
+                assert_eq!(field(row, "algorithm"), "mis_general", "{case}");
+                assert_eq!(field(row, "algorithm_kind"), "paper", "{case}");
+                assert_eq!(field(row, "termination"), "completed", "{case}");
+                assert_eq!(field(row, "settlements"), "12", "{case}");
+                // The whole bound, loosened: GeneralDisp's steps at most its
+                // default limit 480·12·5², l <= 12, delta <= 11, b = 4.
+                let m: u64 = field(row, "edges").parse().unwrap();
+                let rounds: u64 = field(row, "rounds").parse().unwrap();
+                let casts = 11 * 16;
+                let bound = 144_000 + casts + 12 * (4 * 2 * 11 + 2 * casts) + 8 * m;
+                assert!(rounds <= bound, "{case}: {rounds} rounds");
+            }
+        }
+    }
+}
+
+#[test]
+fn mis_general_json_carries_one_colour_per_agent() {
+    let output = ccm(&[
+        "run",
+        "--algorithm",
+        "mis-general",
+        "--graph",
+        "path",
+        "--nodes",
+        "5",
+        "--agents",
+        "5",
+        "--placement",
+        "explicit:0,1,2,3,4",
+        "--json",
+    ]);
+    assert!(output.status.success());
+    let json = String::from_utf8(output.stdout).unwrap();
+    // Agent i on node i: r* is agent 0 at node 0, so the path alternates.
+    assert!(
+        json.contains(r#""mis_colours":["black","grey","black","grey","black"]"#),
+        "{json}"
+    );
+    assert!(json.contains(r#""final_positions":[0,1,2,3,4]"#), "{json}");
+}
+
+#[test]
+fn mis_general_refuses_a_count_other_than_the_node_count() {
+    let output = ccm(&[
+        "run",
+        "--algorithm",
+        "mis-general",
+        "--graph",
+        "path",
+        "--nodes",
+        "8",
+        "--agents",
+        "4",
+    ]);
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("needs one agent per node"), "{error}");
+}
+
+#[test]
 fn transitions_is_only_for_general_disp() {
     let output = ccm(&[
         "transitions",

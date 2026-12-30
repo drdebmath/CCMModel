@@ -114,6 +114,7 @@ function locksFor(a, values) {
   }
   if (a === "leader_election") locks.agents = { value: values.nodes, reason: "Leader election puts one agent on every node." };
   if (a === "mis") locks.agents = { value: values.nodes, reason: "MIS starts all n agents on one node." };
+  if (a === "mis_general") locks.agents = { value: values.nodes, reason: "MIS (general start) runs one agent per node, started anywhere." };
   if (TREE_TASKS.includes(a)) {
     locks.agents = { value: values.nodes, reason: "The BFS tree puts one agent on every node." };
     locks.placement = { value: "dispersed", reason: a === "bfs_tree" ? "One agent per node. ID 1 is the root." : "One agent per node. The agents elect the root." };

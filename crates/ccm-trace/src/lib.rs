@@ -33,6 +33,12 @@ pub enum Phase {
     ScanOut,
     /// MIS: the scanning agent returns to the node it settled on.
     ScanBack,
+    /// MIS general start: agents visit their tree parents to carry the smaller
+    /// label up towards the root.
+    CastUp,
+    /// MIS general start: agents visit their tree parents to take the label
+    /// down from them.
+    CastDown,
     Other,
 }
 

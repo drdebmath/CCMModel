@@ -68,7 +68,7 @@ function takeFromExternrefTable0(idx) {
 }
 /**
  * Algorithm selector shared by native and browser callers.
- * @enum {0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11}
+ * @enum {0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12}
  */
 export const AlgorithmSelector = Object.freeze({
     HelpByScouts: 0, "0": "HelpByScouts",
@@ -113,6 +113,11 @@ export const AlgorithmSelector = Object.freeze({
      * Leader election, then the BFS tree from the elected leader.
      */
     LeaderElectionBfs: 11, "11": "LeaderElectionBfs",
+    /**
+     * Maximal independent set by agents, from any start with one agent per
+     * node.
+     */
+    MisGeneral: 12, "12": "MisGeneral",
 });
 /**
  * Trace policy. `Bounded` uses the supplied record and sampling limits.

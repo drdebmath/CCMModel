@@ -20,9 +20,9 @@ pub use graphs::{
 pub use placements::{place_agents, PlacementError, PlacementSpec, MAX_AGENTS};
 pub use runner::{
     bfs_tree_round_limit, check_placement, default_round_limit, execute_many_parallel, execute_one,
-    leader_election_round_limit, preflight, prepare_run, requires_rooted_start,
-    rooted_async_schedule, BuiltinRunner, PreparedRun, RunError, RunRequest, RunResult,
-    SimulationRunner,
+    leader_election_round_limit, mis_general_round_limit, preflight, prepare_run,
+    requires_rooted_start, rooted_async_schedule, BuiltinRunner, PreparedRun, RunError, RunRequest,
+    RunResult, SimulationRunner,
 };
 pub use sweep::{expand_sweep, run_sweep_parallel, SweepSpec};
 pub use transitions::{

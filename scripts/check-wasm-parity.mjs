@@ -92,8 +92,16 @@ const CASES = [
   { name: "mis tree", algorithm: "mis", graph: "tree:3", nodes: 13, agents: 13, placement: "single" },
   { name: "mis complete", algorithm: "mis", graph: "complete", nodes: 8, agents: 8, placement: "single" },
 
+  // MIS by agents from an arbitrary start (Section 4.2): one agent per node, any placement.
+  { name: "mis-general clustered", algorithm: "mis-general", graph: "grid:4", nodes: 12, agents: 12, placement: "clustered:0,11" },
+  { name: "mis-general uniform", algorithm: "mis-general", graph: "random-connected:6", nodes: 10, agents: 10, placement: "uniform:4" },
+  { name: "mis-general single", algorithm: "mis-general", graph: "path", nodes: 8, agents: 8, placement: "single" },
+  { name: "mis-general dispersed", algorithm: "mis-general", graph: "tree:3", nodes: 9, agents: 9, placement: "dispersed" },
+  { name: "mis-general explicit", algorithm: "mis-general", graph: "star", nodes: 6, agents: 6, placement: "explicit:1,1,2,2,3,5" },
+
   // Refusals: both builds must refuse the same preconditions.
   { name: "refusal: mis with fewer agents than nodes", algorithm: "mis", graph: "path", nodes: 12, agents: 5, placement: "single", refused: "needs one agent per node" },
+  { name: "refusal: mis-general with fewer agents than nodes", algorithm: "mis-general", graph: "path", nodes: 12, agents: 5, placement: "single", refused: "needs one agent per node" },
   { name: "refusal: fault-tolerant under byzantine", algorithm: "fault-tolerant-disp", graph: "cycle", nodes: 8, agents: 4, placement: "single", model: { faults: "weak-byzantine", faultCount: 1 }, refused: "crash faults only" },
   { name: "refusal: fault-tolerant on a dynamic graph", algorithm: "fault-tolerant-disp", graph: "cycle", nodes: 8, agents: 4, placement: "single", model: { dynamics: "1-interval" }, refused: "static" },
   { name: "refusal: dynamic-disp with local communication", algorithm: "dynamic-disp", graph: "cycle", nodes: 8, agents: 6, placement: "single", model: { dynamics: "1-interval", nodeIds: "labelled" }, refused: "global communication" },
@@ -114,6 +122,7 @@ const ENGINE = {
   "bfs-tree": { trace: "BfsTree" },
   "leader-election-bfs": { trace: "LeaderElectionBfs" },
   "mis": { trace: "Mis" },
+  "mis-general": { trace: "MisGeneral" },
   "random-walk-disp": { walk: 0 },
   "fault-tolerant-disp": { walk: 1 },
   "dynamic-disp": { walk: 2 },
@@ -187,7 +196,7 @@ function wasmState(c, graph, seed) {
         };
         if (c.algorithm.endsWith("bfs-tree") || c.algorithm === "leader-election-bfs") state.tree = [...output.outputs()];
         // MIS: each agent's colour (1 black, 0 grey, -1 undecided), as the CLI's mis_colours names them.
-        if (c.algorithm === "mis") state.colours = [...output.outputs()].map((code) => (code === 1 ? "black" : code === 0 ? "grey" : null));
+        if (c.algorithm === "mis" || c.algorithm === "mis-general") state.colours = [...output.outputs()].map((code) => (code === 1 ? "black" : code === 0 ? "grey" : null));
         return state;
       } finally {
         output.free();
@@ -283,7 +292,7 @@ for (const c of CASES) {
     same("final positions", theirs.positions, mine.positions);
     same("node occupancies", occupancy(theirs.positions, graph.nodes), occupancy(mine.positions, graph.nodes));
     if (mine.tree) same("BFS depth, parent port and child count", native.bfs_tree?.flat(), mine.tree);
-    if (c.algorithm === "mis") same("colours", native.mis_colours, mine.colours);
+    if (c.algorithm === "mis" || c.algorithm === "mis-general") same("colours", native.mis_colours, mine.colours);
     compared += 1;
   }
 }

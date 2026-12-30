@@ -23,9 +23,9 @@
   <link rel="modulepreload" href="web/kit/shell.js">
   <link rel="modulepreload" href="web/kit/link-kit.js">
   <link rel="modulepreload" href="web/settings.js">
-  <link rel="modulepreload" href="main.js?v=30f15fdbb8cd8a79">
-  <link rel="modulepreload" href="wasm/web/ccm_web.js?v=30f15fdbb8cd8a79">
-  <link rel="preload" href="wasm/web/ccm_web_bg.wasm?v=30f15fdbb8cd8a79" as="fetch" crossorigin>
+  <link rel="modulepreload" href="main.js?v=ba7bf4e127f4e495">
+  <link rel="modulepreload" href="wasm/web/ccm_web.js?v=ba7bf4e127f4e495">
+  <link rel="preload" href="wasm/web/ccm_web_bg.wasm?v=ba7bf4e127f4e495" as="fetch" crossorigin>
   <!-- preload:end -->
 </head>
 <body>
@@ -138,6 +138,15 @@
       <span class="item"><i class="dot s-held"></i>scanning a neighbour (ringed)</span>
       <span class="item">grey edges = the walk's tree</span>
 </span>
+    <span id="misGeneralLegend" class="legend-group hidden">
+      <span class="item"><i class="dot n-mis-black"></i>black: in the independent set</span>
+      <span class="item"><i class="dot n-mis-grey"></i>grey: has a black neighbour</span>
+      <span class="item"><i class="dot s-done"></i>at home</span>
+      <span class="item"><i class="dot s-idle"></i>unsettled (dispersion)</span>
+      <span class="item"><i class="dot s-held"></i>away from home, or waiting</span>
+      <span class="item">L = smallest root ID heard of · ring = r*</span>
+      <span class="item">grey edges = r*'s DFS tree</span>
+    </span>
     <span id="bfsLegend" class="legend-group hidden">
       <span class="item"><i class="dot s-done"></i>at home</span>
       <span class="item"><i class="dot s-held"></i>visiting a neighbour</span>
