@@ -111,11 +111,22 @@ fn summary<R: Recorder>(
             .unwrap();
             (format!("{result:?}"), metrics)
         }
+        "mis_general" => {
+            let (result, metrics, _) = ccm_algorithms::mis_general::simulate(
+                g,
+                starts,
+                1_000_000,
+                ComplexityMetrics::default(),
+                recorder,
+            )
+            .unwrap();
+            (format!("{result:?}"), metrics)
+        }
         other => unreachable!("unknown algorithm {other}"),
     }
 }
 
-const ALGORITHMS: [&str; 7] = [
+const ALGORITHMS: [&str; 8] = [
     "drop_and_freeze",
     "help_by_scouts",
     "p1tree",
@@ -123,6 +134,7 @@ const ALGORITHMS: [&str; 7] = [
     "general_disp",
     "leader_election",
     "mis",
+    "mis_general",
 ];
 
 fn cases() -> Vec<PortGraph> {
@@ -257,6 +269,21 @@ fn final_placement(
                 .map(|agent| (agent.node, agent.home.is_some(), agent.home));
             (result.termination, agents.collect())
         }
+        "mis_general" => {
+            let (result, _, _) = ccm_algorithms::mis_general::simulate(
+                g,
+                starts,
+                LIMIT,
+                ComplexityMetrics::default(),
+                NoTrace,
+            )
+            .unwrap();
+            let agents = result
+                .agents
+                .iter()
+                .map(|agent| (agent.node, agent.home.is_some(), agent.home));
+            (result.termination, agents.collect())
+        }
         other => unreachable!("unknown algorithm {other}"),
     }
 }
@@ -289,9 +316,9 @@ fn every_run_ends_with_at_most_one_agent_per_node() {
                         generate_graph(&GraphSpec::new(family.clone(), nodes), assignment, seed)
                             .unwrap();
                     for agents in [4, nodes] {
-                        // Leader election and MIS need one agent per node.
-                        if (algorithm == "leader_election" || algorithm == "mis") && agents != nodes
-                        {
+                        // Leader election and both MIS need one agent per node.
+                        let per_node = ["leader_election", "mis", "mis_general"];
+                        if per_node.contains(&algorithm) && agents != nodes {
                             continue;
                         }
                         let case = format!(

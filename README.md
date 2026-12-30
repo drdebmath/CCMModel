@@ -14,9 +14,10 @@ mobile-agent dispersion algorithms:
 The simulator also supports rendezvous of two labelled agents in a
 tree, after Dessmark et al. (see [docs/rendezvous.md](docs/rendezvous.md)), and
 a maximal independent set by agents from a rooted start, after Chand, Molla and
-Sivasubramaniam (see [docs/mis.md](docs/mis.md)).
+Sivasubramaniam (see [docs/mis.md](docs/mis.md)), and the same paper's arbitrary
+start, `mis-general` (see [docs/mis-general.md](docs/mis-general.md)).
 
-For [BFS tree construction](docs/bfs-tree.md), use `bfs-tree` with a known root or `leader-election-bfs` to elect one first. Both start with one agent per node (`--placement dispersed`). The [MIS algorithm](docs/mis.md) starts all agents at one node (`--placement single:0`). In all three modes, set the agent count equal to the node count.
+For [BFS tree construction](docs/bfs-tree.md), use `bfs-tree` with a known root or `leader-election-bfs` to elect one first. Both start with one agent per node (`--placement dispersed`). The [MIS algorithm](docs/mis.md) starts all agents at one node (`--placement single:0`). In all three modes, set the agent count equal to the node count, as for `mis-general`, which takes any placement.
 
 Native experiments and browser playback execute the same authoritative
 Rust algorithms. The repository is Rust end to end: simulation core, native
@@ -204,7 +205,8 @@ tree; it is retained as the record of why the migration was undertaken.
   from Sudo et al.; see [docs/general-disp.md](docs/general-disp.md)) and
   `rendezvous` (two agents meeting in a tree, from Dessmark et al.; see
   [docs/rendezvous.md](docs/rendezvous.md)) and `mis` (a maximal independent
-  set by agents, from Chand et al.; see [docs/mis.md](docs/mis.md)). Their tests live in
+  set by agents, from Chand et al.; see [docs/mis.md](docs/mis.md)) with its
+  arbitrary start `mis_general` (see [docs/mis-general.md](docs/mis-general.md)). Their tests live in
   `ccm-experiments/tests`.
 
 All documentation is indexed in [docs/README.md](docs/README.md). For how each

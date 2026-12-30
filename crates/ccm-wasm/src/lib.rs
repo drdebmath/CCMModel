@@ -55,6 +55,9 @@ pub enum AlgorithmSelector {
     BfsTree = 10,
     /// Leader election, then the BFS tree from the elected leader.
     LeaderElectionBfs = 11,
+    /// Maximal independent set by agents, from any start with one agent per
+    /// node.
+    MisGeneral = 12,
 }
 
 /// Trace policy. `Bounded` uses the supplied record and sampling limits.
@@ -79,6 +82,7 @@ enum AdapterError {
     LeaderElection(String),
     Rendezvous(String),
     Mis(String),
+    MisGeneral(String),
     BfsTree(String),
     Trace(String),
 }
@@ -97,6 +101,7 @@ impl fmt::Display for AdapterError {
             | Self::LeaderElection(message)
             | Self::Rendezvous(message)
             | Self::Mis(message)
+            | Self::MisGeneral(message)
             | Self::BfsTree(message)
             | Self::Trace(message) => f.write_str(message),
         }
@@ -297,6 +302,7 @@ impl WasmSimulation {
             AlgorithmSelector::LeaderElection => self.run_leader_election(),
             AlgorithmSelector::Rendezvous => self.run_rendezvous(),
             AlgorithmSelector::Mis => self.run_mis(),
+            AlgorithmSelector::MisGeneral => self.run_mis_general(),
             AlgorithmSelector::BfsTree => {
                 self.run_bfs_tree(ccm_algorithms::bfs_tree::RootChoice::Known)
             }
@@ -719,6 +725,48 @@ impl WasmSimulation {
                         .map_err(error)?;
                 let truncated = trace_was_truncated(&recorder);
                 Ok(output_from_mis(
+                    result,
+                    metrics,
+                    Some(encode_trace(&recorder.into_trace(), truncated)),
+                ))
+            }
+        }
+    }
+
+    fn run_mis_general(&self) -> Result<SimulationOutput, AdapterError> {
+        use ccm_algorithms::mis_general::{simulate, MisGeneralError};
+        let error = |e: MisGeneralError| AdapterError::MisGeneral(e.to_string());
+        let (graph, starts, limit) = (&self.graph, &self.starts, self.round_limit);
+        match self.trace_mode {
+            TraceMode::Off => {
+                let (result, metrics, _) =
+                    simulate(graph, starts, limit, ComplexityMetrics::default(), NoTrace)
+                        .map_err(error)?;
+                Ok(output_from_mis_general(result, metrics, None))
+            }
+            TraceMode::Full => {
+                let (result, metrics, recorder) = simulate(
+                    graph,
+                    starts,
+                    limit,
+                    ComplexityMetrics::default(),
+                    FullTrace::new(),
+                )
+                .map_err(error)?;
+                Ok(output_from_mis_general(
+                    result,
+                    metrics,
+                    Some(encode_trace(&recorder.into_trace(), false)),
+                ))
+            }
+            TraceMode::Bounded => {
+                let recorder = BoundedTrace::new(self.trace_budget())
+                    .map_err(|error| AdapterError::Trace(error.to_string()))?;
+                let (result, metrics, recorder) =
+                    simulate(graph, starts, limit, ComplexityMetrics::default(), recorder)
+                        .map_err(error)?;
+                let truncated = trace_was_truncated(&recorder);
+                Ok(output_from_mis_general(
                     result,
                     metrics,
                     Some(encode_trace(&recorder.into_trace(), truncated)),
@@ -1335,6 +1383,55 @@ fn output_from_leader_election(
     }
 }
 
+/// MIS by agents' final state from an arbitrary start. Statuses: 0 on its home
+/// node, 1 not yet settled or walking, 2 away from home (scanning a neighbour,
+/// visiting in the election, or `r*` on its walk). Outputs: 1 black, 0 grey,
+/// -1 undecided (every agent, until the run completes).
+fn output_from_mis_general(
+    result: ccm_algorithms::mis_general::MisGeneralResult,
+    metrics: ComplexityMetrics,
+    trace: Option<RenderPayload>,
+) -> SimulationOutput {
+    let outputs = result.outputs().map_or_else(
+        || vec![-1; result.agents.len()],
+        |outputs| {
+            outputs
+                .iter()
+                .map(|output| match output {
+                    AgentOutput::Mis { colour } => i32::from(*colour == MisColour::Black),
+                    AgentOutput::BfsTree { .. } | AgentOutput::Leader { .. } => -1,
+                })
+                .collect()
+        },
+    );
+    SimulationOutput {
+        algorithm: AlgorithmSelector::MisGeneral,
+        termination_code: termination_code(&result.termination),
+        positions: result.agents.iter().map(|agent| agent.node.0).collect(),
+        statuses: result
+            .agents
+            .iter()
+            .map(|agent| match agent.home {
+                Some(home) if home == agent.node => 0,
+                Some(_) => 2,
+                None => 1,
+            })
+            .collect(),
+        homes: result
+            .agents
+            .iter()
+            .map(|agent| agent.home.map_or(-1, |node| node.0 as i32))
+            .collect(),
+        rounds: metrics.rounds,
+        moves: metrics.agent_moves,
+        probes: metrics.port_probes,
+        trace: trace.unwrap_or_else(empty_payload),
+        groups: Vec::new(),
+        outputs,
+        rendezvous: None,
+    }
+}
+
 /// MIS by agents' final state. Statuses: 0 on its home node, 1 not yet
 /// settled, 2 away from home scanning a neighbour. Outputs: 1 black, 0 grey,
 /// -1 undecided (every agent, until the run completes).
@@ -1857,6 +1954,8 @@ fn phase_code(phase: Phase) -> u8 {
         Phase::VisitBack => 12,
         Phase::ScanOut => 13,
         Phase::ScanBack => 14,
+        Phase::CastUp => 15,
+        Phase::CastDown => 16,
     }
 }
 
@@ -2193,6 +2292,34 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(sim.run_internal(), Err(AdapterError::Mis(_))));
+    }
+
+    #[test]
+    fn mis_general_streams_casts_visits_scans_and_colours() {
+        // Path 0-1-2, agent i on node i: three trees, so three phases.
+        let mut sim = WasmSimulation::new(
+            3,
+            &[0, 1, 1, 2],
+            &[0, 1, 2],
+            AlgorithmSelector::MisGeneral,
+            TraceMode::Full,
+            10_000,
+            0,
+            1,
+        )
+        .unwrap();
+        let output = sim.run_internal().unwrap();
+        assert_eq!(output.algorithm, AlgorithmSelector::MisGeneral);
+        assert_eq!(output.termination_code, 0);
+        assert_eq!(output.positions, vec![0, 1, 2]);
+        assert_eq!(output.statuses, vec![0, 0, 0]);
+        assert_eq!(output.outputs, vec![1, 0, 1]);
+        let (phases, events) = walk_stream(&output.trace.bytes);
+        for code in [11, 12, 13, 14, 15, 16] {
+            assert!(phases.contains(&code), "phase {code}: {phases:?}");
+        }
+        assert_eq!(events.iter().filter(|&&e| e == 5).count(), 2, "tree edges");
+        assert_eq!(events.iter().filter(|&&e| e == 8).count(), 3, "outputs");
     }
 
     #[test]

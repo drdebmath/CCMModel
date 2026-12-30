@@ -29,8 +29,8 @@ colour, means "not yet decided", is internal, and is never an output.
   Nodes have no memory. Agents know no graph parameter.
 - Time is synchronous, as in [rooted-disp.md](rooted-disp.md#the-model).
 - **Start.** Rooted: every agent on one node, any node (CLI
-  `--placement single` or `single:N`). The arbitrary start is a different
-  algorithm and is not implemented.
+  `--placement single` or `single:N`). The arbitrary start of the paper's
+  Section 4.2 is a separate algorithm, [mis-general.md](mis-general.md).
 
 ## The walk (Section 3.1)
 
@@ -147,8 +147,9 @@ column is left empty, as for leader election.
 
 ## Not implemented
 
-- Section 3.2 (`PROCEDURE_MYN`), Section 4.2 (the multi-source start) and
-  Section 5 (the approximation).
+- Section 3.2 (`PROCEDURE_MYN`) and Section 4.2 (the multi-source start) are
+  not part of `mis`; [mis-general.md](mis-general.md) implements them.
+- Section 5 (the approximation).
 - The arbitrary start of Pattanayak et al. 2024, *Maximal Independent Set via
   Mobile Agents*.
 - The minimal dominating set that the same walk yields (a spare task).

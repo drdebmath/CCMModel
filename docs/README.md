@@ -42,6 +42,10 @@ Start here.
   Mobile Agents*, Section 4.1: a DFS group settles one agent per node and each
   settler turns black or grey. The time model, the decisions taken where the
   paper leaves a choice, the memory table and the counters.
+- [mis-general.md](mis-general.md) — the same set from an arbitrary start
+  (Section 4.2 of that paper): `GeneralDisp`, a leader election over its trees,
+  then one colouring DFS. The agreed decisions, the round bound and the memory
+  table.
 - [bfs-tree.md](bfs-tree.md) — a BFS tree built by agents that stand one per
   node, from a known root, one layer per phase of `2Δ` rounds. Where the method
   comes from, the decisions taken where the sources leave a choice, and the

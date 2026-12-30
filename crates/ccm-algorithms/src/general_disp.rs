@@ -113,6 +113,10 @@ pub struct GeneralAgent {
     pub home: Option<NodeId>,
     pub role: GeneralRole,
     pub memory: GeneralMemory,
+    /// For a leader that moved in slot 11 and did not get slot 12 because the
+    /// run ended there: the port it arrived by, which slot 12 would have
+    /// written to `memory.parent`. `None` for every other agent.
+    pub unrecorded_pin: Option<PortId>,
 }
 
 /// An agent's role as drawn, with weak and strong zombies apart.
@@ -1284,6 +1288,9 @@ impl<'g, M: Metrics, R: Recorder> Simulation<'g, M, R> {
                     home: state.home,
                     role,
                     memory,
+                    // `moved` still holds these leaders only if slot 12 has not
+                    // run since they moved.
+                    unrecorded_pin: state.arrival_port.filter(|_| self.moved.contains(&agent)),
                 }
             })
             .collect()

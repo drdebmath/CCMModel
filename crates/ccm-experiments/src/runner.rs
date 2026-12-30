@@ -194,6 +194,7 @@ impl SimulationRunner for BuiltinRunner {
                 (termination, metrics, outputs, None)
             }
             Algorithm::Mis => run_mis(prepared, limit)?,
+            Algorithm::MisGeneral => run_mis_general(prepared, limit)?,
             Algorithm::BfsTree => return run_bfs_tree(prepared, limit, RootChoice::Known),
             Algorithm::LeaderElectionBfs => {
                 return run_bfs_tree(prepared, limit, RootChoice::Elected)
@@ -312,6 +313,8 @@ fn request_round_limit(prepared: &PreparedRun) -> u64 {
         // Exactly the bound the paper's analysis gives, for the run's root.
         let root = prepared.starts.first().copied().unwrap_or(NodeId(0));
         ccm_algorithms::mis::round_bound(&prepared.graph, root)
+    } else if request.algorithm == Algorithm::MisGeneral {
+        mis_general_round_limit(prepared)
     } else if request.algorithm == Algorithm::RandomWalkDisp {
         ccm_algorithms::random_walk_disp::default_round_limit(prepared.graph.node_count())
     } else if request.algorithm == Algorithm::FaultTolerantDisp {
@@ -427,6 +430,54 @@ fn run_mis(prepared: &PreparedRun, limit: u64) -> Result<MisRun, RunError> {
     )
     .map_err(|error| RunError::Message(error.to_string()))?;
     let finish = mis_finish(&result);
+    let outputs = result.outputs();
+    Ok((result.termination, metrics, outputs, Some(finish)))
+}
+
+/// MIS by agents' default round limit from an arbitrary start: the paper bound
+/// with `GeneralDisp`'s own default limit for its steps and, since `r*` is not
+/// known before the run, the graph's minimum degree for `δ(r*)` (decisions G11
+/// and G22 of `docs/mis-general.md`).
+#[must_use]
+pub fn mis_general_round_limit(prepared: &PreparedRun) -> u64 {
+    let graph = &prepared.graph;
+    let min_degree = (0..graph.node_count())
+        .filter_map(|node| graph.degree(NodeId(u32::try_from(node).unwrap_or(u32::MAX))))
+        .min()
+        .unwrap_or(0);
+    let mut occupied = vec![false; graph.node_count()];
+    let distinct_starts = prepared
+        .starts
+        .iter()
+        .filter(|node| !std::mem::replace(&mut occupied[node.index()], true))
+        .count();
+    ccm_algorithms::mis_general::round_bound(
+        graph,
+        distinct_starts,
+        default_round_limit(Algorithm::GeneralDisp, prepared.request.agents),
+        min_degree,
+    )
+}
+
+/// The run of MIS by agents from an arbitrary start: each agent's colour, and
+/// where the agents ended.
+fn run_mis_general(prepared: &PreparedRun, limit: u64) -> Result<MisRun, RunError> {
+    let (result, metrics, _) = ccm_algorithms::mis_general::simulate(
+        &prepared.graph,
+        &prepared.starts,
+        limit,
+        ComplexityMetrics::default(),
+        NoTrace,
+    )
+    .map_err(|error| RunError::Message(error.to_string()))?;
+    let finish = Finish {
+        positions: result.agents.iter().map(|agent| agent.node).collect(),
+        settled: result
+            .agents
+            .iter()
+            .filter(|agent| agent.home.is_some())
+            .count(),
+    };
     let outputs = result.outputs();
     Ok((result.termination, metrics, outputs, Some(finish)))
 }
@@ -754,6 +805,19 @@ pub fn check_placement(prepared: &PreparedRun) -> Result<(), RunError> {
             return Err(RunError::Message(MisError::NonRootedStart.to_string()));
         }
     }
+    if algorithm == Algorithm::MisGeneral {
+        // Any placement, but one agent per node; the module's own message.
+        let nodes = prepared.graph.node_count();
+        if prepared.starts.len() != nodes {
+            return Err(RunError::Message(
+                ccm_algorithms::mis_general::MisGeneralError::AgentCountMismatch {
+                    agents: prepared.starts.len(),
+                    nodes,
+                }
+                .to_string(),
+            ));
+        }
+    }
     if requires_rooted_start(algorithm) && !rooted {
         return Err(RunError::RequiresRootedStart {
             algorithm,
@@ -874,6 +938,7 @@ pub fn algorithm_label(algorithm: Algorithm) -> &'static str {
         Algorithm::Mis => "mis",
         Algorithm::BfsTree => "bfs_tree",
         Algorithm::LeaderElectionBfs => "leader_election_bfs",
+        Algorithm::MisGeneral => "mis_general",
     }
 }
 
@@ -918,7 +983,8 @@ pub fn algorithm_kind(algorithm: Algorithm) -> &'static str {
         | Algorithm::DynamicDisp
         | Algorithm::Mis
         | Algorithm::BfsTree
-        | Algorithm::LeaderElectionBfs => "paper",
+        | Algorithm::LeaderElectionBfs
+        | Algorithm::MisGeneral => "paper",
         Algorithm::RandomWalkDisp => "reference",
     }
 }

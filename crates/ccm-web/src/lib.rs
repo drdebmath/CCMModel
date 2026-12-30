@@ -8,6 +8,7 @@ mod bfs_view;
 mod dashboard;
 mod docs;
 mod general;
+mod mis_general_view;
 mod rendezvous_view;
 mod scene;
 
@@ -993,6 +994,7 @@ fn algorithm_label(value: &str) -> &'static str {
         "leader_election" => "Leader election",
         "rendezvous" => "Rendezvous",
         "mis" => "MIS by agents",
+        "mis_general" => "MIS by agents (general start)",
         "random_walk" => "Random walk dispersion",
         "fault_tolerant" => "Crash-tolerant DFS dispersion",
         "dynamic" => "Dynamic-graph dispersion",
@@ -1146,7 +1148,7 @@ fn sync_agent_count(document: &Document) {
     };
     let algorithm = select_value(document, "algorithm");
     match algorithm.as_str() {
-        "leader_election" | "mis" | "bfs_tree" | "leader_election_bfs" => {
+        "leader_election" | "mis" | "mis_general" | "bfs_tree" | "leader_election_bfs" => {
             agents.set_value(&nodes.value());
         }
         "rendezvous" => agents.set_value("2"),
@@ -1154,7 +1156,12 @@ fn sync_agent_count(document: &Document) {
     }
     agents.set_disabled(matches!(
         algorithm.as_str(),
-        "leader_election" | "mis" | "rendezvous" | "bfs_tree" | "leader_election_bfs"
+        "leader_election"
+            | "mis"
+            | "mis_general"
+            | "rendezvous"
+            | "bfs_tree"
+            | "leader_election_bfs"
     ));
 }
 
@@ -1172,7 +1179,8 @@ fn read_config(document: &Document) -> Config {
     let algorithm = effective_algorithm(document);
     let algorithm_name = algorithm.clone();
     let rendezvous = algorithm == "rendezvous";
-    let mis = algorithm == "mis";
+    // Both MIS algorithms put one agent on every node.
+    let mis = matches!(algorithm.as_str(), "mis" | mis_general_view::KEY);
     let node_count = number(document, "nodes", 26, 1, 10_000);
     // Bounded like the node count, not by it: more agents than nodes is kept
     // so the run is refused with a message rather than quietly reset to 5.
@@ -1332,6 +1340,9 @@ const PHASE_VISIT_BACK: u8 = 12;
 /// comes home.
 const PHASE_SCAN_OUT: u8 = 13;
 const PHASE_SCAN_BACK: u8 = 14;
+/// MIS general start: the labels carried up, and down, the trees.
+const PHASE_CAST_UP: u8 = 15;
+const PHASE_CAST_DOWN: u8 = 16;
 
 /// Name of a phase code as `ccm-wasm` encodes it.
 fn phase_name(code: u8) -> &'static str {
@@ -1351,6 +1362,8 @@ fn phase_name(code: u8) -> &'static str {
         PHASE_VISIT_BACK => "visit back",
         PHASE_SCAN_OUT => "scan out",
         PHASE_SCAN_BACK => "scan back",
+        PHASE_CAST_UP => "cast up",
+        PHASE_CAST_DOWN => "cast down",
         _ => "unknown phase",
     }
 }
@@ -1806,7 +1819,7 @@ fn set_agent_value(values: &mut [i32], agent: u32, value: u32) {
 
 #[cfg(test)]
 fn trace_frames(bytes: &[u8], starts: &[u32], result: &ResultData) -> Vec<Frame> {
-    read_trace(bytes, starts, result, false).0
+    read_trace(bytes, starts, result, "").0
 }
 
 /// Decodes the render trace into frames, and says whether every record was
@@ -1814,10 +1827,17 @@ fn trace_frames(bytes: &[u8], starts: &[u32], result: &ResultData) -> Vec<Frame>
 /// the page) ends decoding there; the caller must not pass that off as a
 /// complete playback.
 ///
-/// `mis` says the run is MIS by agents, whose output events carry colours and
-/// whose tree-edge events are drawn; every other algorithm's frames are
-/// decoded as before.
-fn read_trace(bytes: &[u8], starts: &[u32], result: &ResultData, mis: bool) -> (Vec<Frame>, bool) {
+/// `algorithm` is the run's key. The two MIS algorithms' output events carry
+/// colours and their tree-edge events are drawn, from an arbitrary start only
+/// those of `r*`'s DFS; every other algorithm's frames are decoded as before.
+fn read_trace(
+    bytes: &[u8],
+    starts: &[u32],
+    result: &ResultData,
+    algorithm: &str,
+) -> (Vec<Frame>, bool) {
+    let general = algorithm == mis_general_view::KEY;
+    let mis = general || algorithm == "mis";
     let initial = initial_frame(starts);
     if bytes.len() < 8 {
         return (vec![initial, final_frame(result, mis)], true);
@@ -1972,7 +1992,14 @@ fn read_trace(bytes: &[u8], starts: &[u32], result: &ResultData, mis: bool) -> (
                     set_agent_value(&mut current.minimums, agent, min);
                     continue;
                 }
-                if event == 5 && (mis || current.phase == Some(PHASE_VISIT_BACK)) {
+                // From an arbitrary start, a tree edge is one of `r*`'s DFS,
+                // added in a movement round; never a BFS adoption.
+                let tree_edge = if general {
+                    current.phase == Some(PHASE_MOVEMENT)
+                } else {
+                    mis || current.phase == Some(PHASE_VISIT_BACK)
+                };
+                if event == 5 && tree_edge {
                     let (Some(parent), Some(child), Some(parent_node), Some(child_node)) =
                         (reader.u32(), reader.u32(), reader.u32(), reader.u32())
                     else {
@@ -2011,6 +2038,11 @@ fn read_trace(bytes: &[u8], starts: &[u32], result: &ResultData, mis: bool) -> (
                     0 => {
                         if let Some(code) = reader.u8() {
                             next.phase = Some(code);
+                            // `r*` walks alone, with no group move to end a
+                            // scan.
+                            if general && !matches!(code, PHASE_SCAN_OUT | PHASE_SCAN_BACK) {
+                                next.scan = None;
+                            }
                         }
                     }
                     1 => {
@@ -2031,7 +2063,9 @@ fn read_trace(bytes: &[u8], starts: &[u32], result: &ResultData, mis: bool) -> (
                             (mis, agent, from, out_port)
                         {
                             let at_home = next.homes.get(a as usize) == Some(&(from as i32));
-                            if at_home {
+                            // From an arbitrary start others leave home too.
+                            let scanning = !general || next.phase == Some(PHASE_SCAN_OUT);
+                            if at_home && scanning {
                                 next.scan = Some((a, port));
                             }
                         }
@@ -2144,6 +2178,11 @@ fn read_trace(bytes: &[u8], starts: &[u32], result: &ResultData, mis: bool) -> (
                     parents: std::mem::take(&mut current.parents),
                     adoptions: std::mem::take(&mut pending_adoptions),
                 };
+                if general && current.leaders.is_empty() {
+                    if let Some(leader) = mis_general_view::walking_leader(&current) {
+                        current.leaders = vec![leader as i32; current.positions.len()];
+                    }
+                }
                 frames.push(current.clone());
             }
             _ => {
@@ -2156,6 +2195,10 @@ fn read_trace(bytes: &[u8], starts: &[u32], result: &ResultData, mis: bool) -> (
     if mis {
         if let Some(last) = frames.last() {
             final_state.tree_edges.clone_from(&last.tree_edges);
+            if general {
+                final_state.minimums.clone_from(&last.minimums);
+                final_state.leaders.clone_from(&last.leaders);
+            }
         }
     }
     if frames.last().map_or(true, |f| !same_frame(f, &final_state)) {
@@ -2357,6 +2400,15 @@ fn refresh_notes(app: &mut AppState) {
             Some(graph) => mis_notes(&app.frames, graph),
             None => frame_notes(&app.frames, algorithm),
         },
+        (mis_general_view::KEY, ..) => match app.graph.as_ref() {
+            Some(graph) => {
+                let truncated = app.result.as_ref().is_some_and(|r| r.render_truncated);
+                let schedule =
+                    mis_general_view::schedule(&app.frames, graph, &app.starts, truncated);
+                mis_general_view::notes(&app.frames, graph, schedule)
+            }
+            None => frame_notes(&app.frames, algorithm),
+        },
         ("leader_election", ..) => match election_schedule(app) {
             Some(schedule) => election_notes(&app.frames, schedule),
             None => frame_notes(&app.frames, algorithm),
@@ -2373,6 +2425,8 @@ fn refresh_notes(app: &mut AppState) {
         "electionLegend"
     } else if algorithm == "mis" {
         "misLegend"
+    } else if algorithm == mis_general_view::KEY {
+        "misGeneralLegend"
     } else if bfs_view::is_bfs(algorithm) {
         "bfsLegend"
     } else {
@@ -2423,6 +2477,7 @@ fn set_legend(document: &Document, shown: &str) {
         "generalLegend",
         "electionLegend",
         "misLegend",
+        "misGeneralLegend",
         "bfsLegend",
     ] {
         if let Some(legend) = document.get_element_by_id(id) {
@@ -3369,7 +3424,9 @@ fn render(state: &Rc<RefCell<AppState>>) {
     if tree {
         bfs_view::draw_edges(&context, frame, &points, &tokens.safe);
     }
-    let mis = algorithm == "mis";
+    let general = algorithm == mis_general_view::KEY;
+    // Both MIS algorithms draw the DFS tree and the black and grey fills.
+    let mis = general || algorithm == "mis";
     if mis {
         draw_mis_tree(&context, frame, &points, &tokens);
     }
@@ -3672,7 +3729,12 @@ fn render(state: &Rc<RefCell<AppState>>) {
     // MIS: the settler that is scanning a neighbour stands out.
     if mis {
         for (agent, status) in frame.statuses.iter().enumerate() {
-            if *status == 2 {
+            // From an arbitrary start others are away too; ring the scanner.
+            let scanning = !general
+                || frame
+                    .scan
+                    .is_some_and(|(scanner, _)| scanner as usize == agent);
+            if *status == 2 && scanning {
                 if let Some(here) = at.get(agent).copied().flatten() {
                     scene::draw_actor(&context, here, agent_radius, &tokens);
                 }
@@ -3741,6 +3803,9 @@ fn render(state: &Rc<RefCell<AppState>>) {
     }
     if tree {
         bfs_view::draw_labels(&context, frame, &points, radius, &tokens);
+    }
+    if general {
+        mis_general_view::draw_labels(&context, frame, &points, radius, &tokens);
     }
     draw_rooted_async_overlay(
         &context,
@@ -4193,11 +4258,11 @@ fn accept_result(state: &Rc<RefCell<AppState>>, result: ResultData) {
     let mut app = state.borrow_mut();
     let starts = app.starts.clone();
     let (mut frames, understood) = if result.walk_frames.is_empty() {
-        let mis = app
+        let algorithm = app
             .config
             .as_ref()
-            .is_some_and(|config| config.algorithm == "mis");
-        read_trace(&result.render_bytes, &starts, &result, mis)
+            .map_or("", |config| config.algorithm.as_str());
+        read_trace(&result.render_bytes, &starts, &result, algorithm)
     } else {
         (result.walk_frames.clone(), true)
     };
@@ -4239,6 +4304,9 @@ fn accept_result(state: &Rc<RefCell<AppState>>, result: ResultData) {
         .as_ref()
         .is_some_and(|c| c.algorithm == "leader_election");
     let mis = config.as_ref().is_some_and(|c| c.algorithm == "mis");
+    let mis_general = config
+        .as_ref()
+        .is_some_and(|c| c.algorithm == mis_general_view::KEY);
     let tree = config
         .as_ref()
         .is_some_and(|c| bfs_view::is_bfs(&c.algorithm));
@@ -4298,6 +4366,10 @@ fn accept_result(state: &Rc<RefCell<AppState>>, result: ResultData) {
         if mis {
             message.push(' ');
             message.push_str(&mis_summary(&result.outputs));
+        }
+        if mis_general {
+            message.push(' ');
+            message.push_str(&mis_general_view::summary(&result.outputs));
         }
         if tree {
             message.push(' ');
@@ -4869,6 +4941,15 @@ fn prepare(state: &Rc<RefCell<AppState>>, rooted: bool) -> Option<(Config, Graph
         // so a lower default would only cut the run short. A limit the user
         // or a link chose is theirs and is used as given.
         let bound = mis_round_bound(&graph, 0).min(1_000_000);
+        if config.round_limit < bound {
+            config.round_limit = bound;
+            set_value(&document, "roundLimit", &bound.to_string());
+        }
+    }
+    if config.algorithm == mis_general_view::KEY && !checked_setting("roundLimitChosen") {
+        // The bound of the whole run; a limit the user or a link chose is used
+        // as given.
+        let bound = mis_general_view::round_bound(&graph, &starts).min(1_000_000);
         if config.round_limit < bound {
             config.round_limit = bound;
             set_value(&document, "roundLimit", &bound.to_string());
@@ -5694,6 +5775,7 @@ fn status_names(algorithm: &str) -> [&'static str; 3] {
             ["at home", "unsettled", "visiting"]
         }
         "mis" => ["at home", "unsettled", "scanning"],
+        "mis_general" => ["at home", "unsettled", "away or waiting"],
         "random_walk" | "fault_tolerant" | "dynamic" => ["settled", "walking", "waiting"],
         _ => ["settled", "unsettled", "waiting"],
     }
@@ -5941,6 +6023,10 @@ fn inspect_json(app: &AppState) -> Option<String> {
                     "Smallest ID seen",
                     (min + 1).to_string()
                 ]));
+            }
+            if config.algorithm == mis_general_view::KEY {
+                let min = frame.minimums.get(agent).copied().unwrap_or(agent as i32);
+                memory.push(serde_json::json!(["Label", (min + 1).to_string()]));
             }
             // With leader election first, the tree rows wait for the first
             // adoption, which is when the frame starts carrying depths.
@@ -6719,7 +6805,7 @@ mod tests {
             visible_ids: Vec::new(),
             walk_frames: Vec::new(),
         };
-        let (frames, understood) = read_trace(&result.render_bytes, &[0], &result, false);
+        let (frames, understood) = read_trace(&result.render_bytes, &[0], &result, "");
         assert!(!understood);
         assert_eq!(frames.len(), 2);
     }
@@ -6903,10 +6989,23 @@ mod tests {
     }
 
     #[test]
+    fn an_mis_general_trace_takes_tree_edges_from_the_walk_only() {
+        let (bytes, result) = mis_stream();
+        let (frames, understood) = read_trace(&bytes, &[0, 0, 0], &result, mis_general_view::KEY);
+        assert!(understood);
+        let last = frames.last().unwrap();
+        assert!(!last.tree_edges.is_empty());
+        assert!(!last.colours.is_empty());
+        assert!(frames
+            .iter()
+            .all(|frame| frame.depths.is_empty() && frame.parents.is_empty()));
+    }
+
+    #[test]
     fn mis_without_trace_still_colours_the_final_graph() {
         let (_, mut result) = mis_stream();
         result.outputs = vec![1, 0, 1];
-        let (frames, understood) = read_trace(&[], &[0, 0, 0], &result, true);
+        let (frames, understood) = read_trace(&[], &[0, 0, 0], &result, "mis");
         assert!(understood);
         let last = frames.last().unwrap();
         assert_eq!(last.colours, [1, 0, 1]);
@@ -6916,7 +7015,7 @@ mod tests {
     #[test]
     fn an_mis_trace_carries_colours_tree_edges_and_the_scanner() {
         let (bytes, result) = mis_stream();
-        let (frames, understood) = read_trace(&bytes, &[0, 0, 0], &result, true);
+        let (frames, understood) = read_trace(&bytes, &[0, 0, 0], &result, "mis");
         assert!(understood);
         let at = |step: u64| frames.iter().rev().find(|f| f.step == step).unwrap();
         assert_eq!(at(0).colours, vec![1, -1, -1]);
@@ -6926,7 +7025,7 @@ mod tests {
         assert_eq!(at(2).scan, Some((1, 0)));
         // Without the MIS flag the colour output is not understood, and the
         // tree edge changes nothing (RootedDisp's playback is as it was).
-        assert!(!read_trace(&bytes, &[0, 0, 0], &result, false).1);
+        assert!(!read_trace(&bytes, &[0, 0, 0], &result, "").1);
         let graph = make_graph_params("path", 3, 3, 2, 0, 1);
         let notes = mis_notes(&frames, &graph);
         let note = |step: u64| {
@@ -7019,7 +7118,7 @@ mod tests {
     #[test]
     fn a_bfs_trace_carries_depths_parents_and_adoptions() {
         let (bytes, result) = bfs_stream();
-        let (frames, understood) = read_trace(&bytes, &[0, 2, 4, 1, 3], &result, false);
+        let (frames, understood) = read_trace(&bytes, &[0, 2, 4, 1, 3], &result, "");
         assert!(understood);
         let at = |step: u64| {
             frames
@@ -7087,7 +7186,7 @@ mod tests {
             visible_ids: Vec::new(),
             walk_frames: Vec::new(),
         };
-        let (frames, understood) = read_trace(&bytes, &[0, 0], &result, false);
+        let (frames, understood) = read_trace(&bytes, &[0, 0], &result, "");
         assert!(understood);
         assert_eq!(frames.iter().filter(|frame| frame.step == 1).count(), 3);
         assert!(frames
@@ -7098,7 +7197,7 @@ mod tests {
     #[test]
     fn a_leader_election_trace_carries_meetings_minimums_and_the_leader() {
         let (bytes, result) = election_stream();
-        let (frames, understood) = read_trace(&bytes, &[2, 1, 0], &result, false);
+        let (frames, understood) = read_trace(&bytes, &[2, 1, 0], &result, "");
         assert!(understood);
         let at = |step: u64| {
             frames

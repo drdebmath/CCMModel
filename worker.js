@@ -48,6 +48,7 @@ function algorithmSelector(name) {
     case 'leader_election': return wasm.AlgorithmSelector.LeaderElection;
     case 'rendezvous': return wasm.AlgorithmSelector.Rendezvous;
     case 'mis': return wasm.AlgorithmSelector.Mis;
+    case 'mis_general': return wasm.AlgorithmSelector.MisGeneral;
     case 'bfs_tree': return wasm.AlgorithmSelector.BfsTree;
     case 'leader_election_bfs': return wasm.AlgorithmSelector.LeaderElectionBfs;
     default: return wasm.AlgorithmSelector.DropAndFreeze;

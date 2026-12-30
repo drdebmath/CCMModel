@@ -267,7 +267,7 @@ pub fn results_to_json(results: &[RunResult]) -> String {
         }
         // MIS only: each agent's colour in agent-ID order. Written for no other
         // algorithm, so their JSON is unchanged.
-        if result.algorithm == Algorithm::Mis {
+        if matches!(result.algorithm, Algorithm::Mis | Algorithm::MisGeneral) {
             output.push_str(",\"mis_colours\":");
             match &result.outputs {
                 Some(outputs) => {
@@ -441,6 +441,7 @@ mod tests {
             (Algorithm::Mis, "paper"),
             (Algorithm::BfsTree, "paper"),
             (Algorithm::LeaderElectionBfs, "paper"),
+            (Algorithm::MisGeneral, "paper"),
         ] {
             assert_eq!(
                 cell(&result(algorithm), "algorithm_kind"),

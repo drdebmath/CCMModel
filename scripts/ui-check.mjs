@@ -142,6 +142,10 @@ await js("(() => { const s = document.getElementById('algorithm'); s.value = 'mi
 await sleep(150);
 const misLock = await js(`({ agents: ccm.settings.values.agents, nodes: ccm.settings.values.nodes, agentsDisabled: document.getElementById("set-agents-n").disabled, placement: ccm.settings.values.placement, placementDisabled: document.getElementById("set-placement").disabled })`);
 check("MIS by agents: one agent per node, the placement fixed at node 0", misLock.agents === misLock.nodes && misLock.agentsDisabled && misLock.placement === "rooted" && misLock.placementDisabled, JSON.stringify(misLock));
+await js("(() => { const s = document.getElementById('algorithm'); s.value = 'mis_general'; s.dispatchEvent(new Event('change')); })()");
+await sleep(150);
+const generalLock = await js(`({ agents: ccm.settings.values.agents, nodes: ccm.settings.values.nodes, agentsDisabled: document.getElementById("set-agents-n").disabled, placementDisabled: document.getElementById("set-placement").disabled })`);
+check("MIS by agents (general start): one agent per node, the placement left free", generalLock.agents === generalLock.nodes && generalLock.agentsDisabled && !generalLock.placementDisabled, JSON.stringify(generalLock));
 await js("(() => { const s = document.getElementById('algorithm'); s.value = 'bfs_tree'; s.dispatchEvent(new Event('change')); })()");
 await sleep(150);
 const tree = await js(`({ agents: ccm.settings.values.agents, nodes: ccm.settings.values.nodes, placement: ccm.settings.values.placement, agentsLocked: document.getElementById("set-agents-n").disabled, placementLocked: document.getElementById("set-placement").disabled })`);
@@ -431,6 +435,19 @@ check("Compare opens the comparison panel with a row for each algorithm", await 
 await shot("11-compare");
 await key("Escape", "Escape", 27);
 check("Esc closes the panel", await js("document.getElementById('comparePanel').classList.contains('hidden')"));
+
+/* =================================== MIS by agents from an arbitrary start */
+await go("?algorithm=mis_general&family=path&nodes=8&placement=uniform");
+// The run has thousands of frames, so go to the last one with the scrubber.
+await click("#reset");
+await until("ccm.state === 'ready' && ccm.stats.frames > 1", 10000);
+await js(`(() => { const s = document.getElementById("scrub"); s.value = s.max; s.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+await until("ccm.stats.frame === ccm.stats.frames - 1", 6000);
+await sleep(300);
+const black = await pixels("--n-mis-black");
+const grey = await pixels("--n-mis-grey");
+check("MIS by agents (general start): black and grey nodes are drawn after a run", black > 80 && grey > 80, `${black} px black, ${grey} px grey`);
+await shot("12-mis-general");
 
 /* ====================================================== the kit's example */
 // The kit's README builds its example schema; build it here, so that the example stays true.

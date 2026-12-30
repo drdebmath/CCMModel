@@ -24,6 +24,7 @@ export const ALGORITHMS = [
     ["leader_election", "Leader election"],
     ["rendezvous", "Rendezvous (2 agents)"],
     ["mis", "MIS by agents"],
+    ["mis_general", "MIS by agents (general start)"],
     ["bfs_tree", "BFS tree"],
     ["leader_election_bfs", "Leader election + BFS tree"],
   ]],

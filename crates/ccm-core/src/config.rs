@@ -45,6 +45,11 @@ pub enum Algorithm {
     BfsTree,
     /// Leader election, then the BFS tree from the elected leader, in one run.
     LeaderElectionBfs,
+    /// Maximal independent set by agents from an arbitrary start (Chand,
+    /// Molla and Sivasubramaniam, Section 4.2): `GeneralDisp`, a leader
+    /// election over its trees, then a colouring DFS. Needs one agent per
+    /// node, placed anywhere.
+    MisGeneral,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
